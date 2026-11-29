@@ -6,7 +6,7 @@
 - **Phase:** P01 — Durable Data, Scope and Audit
 - **Validation:** P01-V01
 - **Environment:** Local Docker Compose with synthetic validation data
-- **Status:** P01-V01 local validation passed; evidence package assembled; final Git review pending
+- **Status:** P01-V01 local validation passed; evidence package reviewed; feature branch pushed and merged into Development main.
 
 ## 1. Objective
 
@@ -109,5 +109,5 @@ The evidence package contains three screenshots and a refreshed Repomix source s
 - [x] Repomix security scan passed
 - [x] Local credential exclusion verified
 - [x] Repomix SHA-256 recorded separately
-- [ ] Final Git status and change review
-- [ ] Final P01 evidence review
+- [x] Final Git status and change review
+- [x] Final P01 evidence review

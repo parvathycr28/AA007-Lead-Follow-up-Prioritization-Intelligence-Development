@@ -172,6 +172,183 @@ repomix-p00-baseline.xml
 <files>
 This section contains the contents of the repository's files.
 
+<file path="backend/app/agents/__init__.py">
+
+</file>
+
+<file path="backend/app/agents/engagement_agent.py">
+from app.models.agent_outputs import EngagementOutput
+from app.models.workflow import WorkflowContext
+
+
+class EngagementAgent:
+
+    # Provisional MVP weights, not prescribed Product Bible values.
+    EVENT_WEIGHTS = {
+        "inquiry": 15,
+        "email_response": 10,
+        "meeting_attended": 20,
+        "follow_up_response": 10,
+    }
+
+    @classmethod
+    def run(cls, context: WorkflowContext) -> EngagementOutput:
+        total_score = 0
+        recognized_events = []
+
+        for event in context.engagement_events:
+            event_type = event.event_type.strip().lower()
+
+            if event_type in cls.EVENT_WEIGHTS:
+                total_score += cls.EVENT_WEIGHTS[event_type]
+                recognized_events.append(event_type)
+
+        result = EngagementOutput(
+            score=min(total_score, 40),
+            event_count=len(recognized_events),
+            recognized_events=recognized_events,
+            reason=(
+                f"{len(recognized_events)} recognized engagement "
+                f"events contributed to the score."
+            ),
+        )
+
+        context.engagement_score = result.score
+        context.agent_outputs["engagement"] = result.model_dump()
+
+        return result
+</file>
+
+<file path="backend/app/agents/lead_intake_agent.py">
+from app.models.agent_outputs import LeadIntakeOutput
+from app.models.workflow import WorkflowContext
+
+
+class LeadIntakeAgent:
+
+    @staticmethod
+    def run(context: WorkflowContext) -> LeadIntakeOutput:
+        lead = context.lead_record
+        errors = []
+
+        if not lead.lead_id.strip():
+            errors.append("Lead ID is missing.")
+
+        if not lead.source.strip():
+            errors.append("Lead source is missing.")
+
+        if not lead.stage.strip():
+            errors.append("Lead stage is missing.")
+
+        if not lead.contact_available:
+            errors.append("Mandatory contact information is unavailable.")
+
+        if errors:
+            result = LeadIntakeOutput(
+                status="invalid",
+                validated_lead=None,
+                errors=errors,
+            )
+        else:
+            validated_lead = lead.model_dump(mode="json")
+
+            result = LeadIntakeOutput(
+                status="valid",
+                validated_lead=validated_lead,
+                errors=[],
+            )
+
+            context.validated_lead = validated_lead
+
+        context.agent_outputs["lead_intake"] = result.model_dump()
+
+        if errors:
+            context.errors.extend(errors)
+
+        return result
+</file>
+
+<file path="backend/app/agents/lead_priority_agent.py">
+from app.models.agent_outputs import LeadPriorityOutput
+from app.models.workflow import WorkflowContext
+
+
+class LeadPriorityAgent:
+
+    @staticmethod
+    def run(context: WorkflowContext) -> LeadPriorityOutput:
+
+        recency = context.recency_score or 0
+        engagement = context.engagement_score or 0
+        fit = context.fit_score or 0
+
+        priority_score = min(
+            recency + engagement + fit,
+            100,
+        )
+
+        triggered_rules = []
+        reasons = []
+
+        # Rule 1: Missing mandatory contact information.
+        intake_output = context.agent_outputs.get(
+            "lead_intake", {}
+        )
+
+        if intake_output.get("status") == "invalid":
+            action = "REQUEST_DATA"
+            triggered_rules.append("MISSING_MANDATORY_DATA")
+            reasons.append(
+                "Mandatory lead information is missing or invalid."
+            )
+
+        # Rule 2: Overdue committed follow-up.
+        elif "FOLLOW_UP_OVERDUE" in context.sla_flags:
+            action = "FOLLOW_UP_NOW"
+            triggered_rules.append("OVERDUE_FOLLOW_UP")
+            reasons.append(
+                "A committed follow-up is overdue."
+            )
+
+        # Rule 3: High priority score.
+        elif priority_score >= 70:
+            action = "FOLLOW_UP_NOW"
+            triggered_rules.append("HIGH_PRIORITY_SCORE")
+            reasons.append(
+                "The lead has a high combined priority score."
+            )
+
+        # Rule 4: Moderate priority score.
+        elif priority_score >= 40:
+            action = "FOLLOW_UP_SOON"
+            triggered_rules.append("MODERATE_PRIORITY_SCORE")
+            reasons.append(
+                "The lead has a moderate combined priority score."
+            )
+
+        # Rule 5: Low priority score.
+        else:
+            action = "NURTURE"
+            triggered_rules.append("LOW_PRIORITY_SCORE")
+            reasons.append(
+                "The lead has a low combined priority score."
+            )
+
+        result = LeadPriorityOutput(
+            priority_score=priority_score,
+            action=action,
+            triggered_rules=triggered_rules,
+            reasons=reasons,
+        )
+
+        context.final_recommendation = result.model_dump()
+        context.agent_outputs["lead_priority"] = (
+            result.model_dump()
+        )
+
+        return result
+</file>
+
 <file path="backend/app/api/routes/v1/leads.py">
 from uuid import UUID
 
@@ -306,6 +483,98 @@ def get_obligation(
         user=user,
         obligation_id=obligation_id,
     )
+</file>
+
+<file path="backend/app/api/__init__.py">
+
+</file>
+
+<file path="backend/app/data/__init__.py">
+
+</file>
+
+<file path="backend/app/data/seed_leads.py">
+from datetime import datetime, timezone, timedelta
+
+from app.models.lead import LeadRecord, EngagementEvent
+
+
+def get_seed_scenarios():
+
+    now = datetime.now(timezone.utc)
+
+    hot_lead = LeadRecord(
+        lead_id="LEAD-HOT-001",
+        source="Website",
+        created_at=now - timedelta(days=5),
+        last_contact_at=now - timedelta(days=2),
+        declared_need="Enterprise software",
+        stage="New",
+        contact_available=True,
+        pending_follow_up=True,
+        follow_up_due_at=now - timedelta(days=1),
+    )
+
+    hot_events = [
+        EngagementEvent(
+            event_id="HOT-E1",
+            event_type="inquiry",
+            occurred_at=now - timedelta(hours=2),
+        ),
+        EngagementEvent(
+            event_id="HOT-E2",
+            event_type="meeting_attended",
+            occurred_at=now - timedelta(hours=1),
+        ),
+    ]
+
+    warm_lead = LeadRecord(
+        lead_id="LEAD-WARM-001",
+        source="Referral",
+        created_at=now - timedelta(days=20),
+        last_contact_at=now - timedelta(days=15),
+        declared_need="CRM implementation",
+        stage="Contacted",
+        contact_available=True,
+    )
+
+    warm_events = [
+        EngagementEvent(
+            event_id="WARM-E1",
+            event_type="inquiry",
+            occurred_at=now - timedelta(days=3),
+        ),
+    ]
+
+    stale_lead = LeadRecord(
+        lead_id="LEAD-STALE-001",
+        source="Website",
+        created_at=now - timedelta(days=90),
+        last_contact_at=now - timedelta(days=75),
+        declared_need=None,
+        stage="New",
+        contact_available=True,
+    )
+
+    stale_events = []
+
+    return {
+        "hot": {
+            "description": "Recent inquiry with high fit and overdue follow-up.",
+            "lead": hot_lead,
+            "engagement_events": hot_events,
+        },
+        "warm": {
+            "description": "Moderate engagement with a valid declared need.",
+            "lead": warm_lead,
+            "engagement_events": warm_events,
+        },
+        "stale": {
+            "description": "Old lead with no recognized engagement.",
+            "lead": stale_lead,
+            "engagement_events": stale_events,
+        },
+    }
 </file>
 
 <file path="backend/app/db/models/__init__.py">
@@ -1359,6 +1628,82 @@ def dispose_engine() -> None:
     get_engine.cache_clear()
 </file>
 
+<file path="backend/app/models/__init__.py">
+
+</file>
+
+<file path="backend/app/models/agent_outputs.py">
+from typing import List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class LeadIntakeOutput(BaseModel):
+    agent_name: str = "Lead Intake Agent"
+    status: str
+    validated_lead: Optional[dict] = None
+    errors: List[str] = Field(default_factory=list)
+
+
+class RecencyOutput(BaseModel):
+    agent_name: str = "Recency Agent"
+    score: float
+    days_since_last_contact: Optional[int] = None
+    reason: str
+
+
+class EngagementOutput(BaseModel):
+    agent_name: str = "Engagement Agent"
+    score: float
+    event_count: int
+    recognized_events: List[str] = Field(default_factory=list)
+    reason: str
+
+
+class FitSLAOutput(BaseModel):
+    agent_name: str = "Fit & SLA Agent"
+    fit_score: float
+    sla_flags: List[str] = Field(default_factory=list)
+    reason: str
+
+
+class LeadPriorityOutput(BaseModel):
+    agent_name: str = "Lead Priority Decision Agent"
+    priority_score: float
+    action: str
+    triggered_rules: List[str] = Field(default_factory=list)
+    reasons: List[str] = Field(default_factory=list)
+</file>
+
+<file path="backend/app/models/lead.py">
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class EngagementEvent(BaseModel):
+    event_id: str
+    event_type: str
+    occurred_at: datetime
+
+
+class LeadRecord(BaseModel):
+    lead_id: str = Field(..., min_length=1)
+    source: str = Field(..., min_length=1)
+
+    created_at: datetime
+    last_contact_at: Optional[datetime] = None
+
+    declared_need: Optional[str] = None
+    stage: str = Field(..., min_length=1)
+
+    contact_available: bool = True
+
+    pending_follow_up: bool = False
+    follow_up_due_at: Optional[datetime] = None
+</file>
+
 <file path="backend/app/models/p01_api.py">
 from datetime import datetime
 from typing import Any, Literal
@@ -1469,6 +1814,10 @@ class P01ObligationResponse(BaseModel):
     row_version: int
     created_at: datetime
     updated_at: datetime
+</file>
+
+<file path="backend/app/rules/__init__.py">
+
 </file>
 
 <file path="backend/app/security/__init__.py">
@@ -1613,6 +1962,292 @@ def authorize_scope(
     )
 
     return user
+</file>
+
+<file path="backend/app/services/__init__.py">
+
+</file>
+
+<file path="backend/app/services/context_builder.py">
+from typing import List
+
+from app.models.lead import EngagementEvent, LeadRecord
+from app.models.workflow import WorkflowContext
+
+
+class ContextBuilder:
+
+    @staticmethod
+    def build(
+        lead_record: LeadRecord,
+        engagement_events: List[EngagementEvent] | None = None,
+    ) -> WorkflowContext:
+
+        normalized_lead = lead_record.model_copy(
+            update={
+                "source": lead_record.source.strip(),
+                "stage": lead_record.stage.strip(),
+            }
+        )
+
+        context = WorkflowContext(
+            lead_record=normalized_lead,
+            engagement_events=engagement_events or [],
+        )
+
+        context.validated_lead = normalized_lead.model_dump(
+            mode="json"
+        )
+
+        return context
+</file>
+
+<file path="backend/app/services/explanation_service.py">
+from app.models.workflow import WorkflowContext
+
+
+class ExplanationService:
+
+    @staticmethod
+    def build(context: WorkflowContext) -> dict:
+
+        agent_names = {
+            "lead_intake": "Lead Intake Agent",
+            "recency": "Recency Agent",
+            "engagement": "Engagement Agent",
+            "fit_sla": "Fit & SLA Agent",
+            "lead_priority": "Lead Priority Decision Agent",
+        }
+
+        executed_agents = [
+            agent_names[key]
+            for key in context.agent_outputs
+            if key in agent_names
+        ]
+
+        recommendation = context.final_recommendation or {}
+
+        action = recommendation.get(
+            "action",
+            "NOT_AVAILABLE",
+        )
+
+        score = recommendation.get(
+            "priority_score",
+            0,
+        )
+
+        triggered_rules = recommendation.get(
+            "triggered_rules",
+            [],
+        )
+
+        reasons = recommendation.get(
+            "reasons",
+            [],
+        )
+
+        explanation = {
+            "summary": (
+                f"Lead {context.lead_record.lead_id} "
+                f"received the recommendation {action} "
+                f"with a priority score of {score}/100."
+            ),
+            "executed_agents": executed_agents,
+            "score_breakdown": {
+                "recency": context.recency_score,
+                "engagement": context.engagement_score,
+                "fit": context.fit_score,
+            },
+            "triggered_rules": triggered_rules,
+            "reasons": reasons,
+            "limitations": list(context.errors),
+        }
+
+        context.explanation = explanation
+
+        return explanation
+</file>
+
+<file path="backend/app/services/gemini_explainer.py">
+import json
+
+from google import genai
+from google.genai import types
+
+from app.models.workflow import WorkflowContext
+from app.services.llm_config import LLMConfig
+
+
+class GeminiExplainer:
+
+    MAX_SUMMARY_LENGTH = 500
+
+    @staticmethod
+    def enhance(context: WorkflowContext) -> dict:
+        explanation = context.explanation or {}
+        recommendation = context.final_recommendation or {}
+
+        fallback_summary = explanation.get("summary", "")
+
+        fallback_result = {
+            "summary": fallback_summary,
+            "status": "fallback",
+            "provider": "gemini",
+            "model": LLMConfig.MODEL,
+            "reason": "provider_unavailable",
+        }
+
+        if not LLMConfig.is_configured():
+            fallback_result["reason"] = "not_configured"
+            return fallback_result
+
+        action = recommendation.get("action", "NOT_AVAILABLE")
+        score = recommendation.get("priority_score", 0)
+
+        # Do not send the lead identifier to the external LLM.
+        evidence = {
+            "recommendation": action,
+            "priority_score": score,
+            "score_breakdown": explanation.get(
+                "score_breakdown", {}
+            ),
+            "triggered_rules": explanation.get(
+                "triggered_rules", []
+            ),
+            "reasons": explanation.get("reasons", []),
+            "executed_agents": explanation.get(
+                "executed_agents", []
+            ),
+        }
+
+        prompt = f"""
+You are an explanation assistant for a deterministic sales
+lead prioritization system.
+
+Rewrite the existing decision explanation into a clear,
+professional summary of one or two sentences.
+
+Use ONLY the supplied structured evidence.
+
+Mandatory requirements:
+- Preserve the exact recommendation action.
+- Preserve the exact priority score out of 100.
+- Do not invent facts or add unsupported reasons.
+- Do not change, reinterpret, or question the decision.
+- Do not make predictions or promises.
+- Do not make claims about health, legal compliance,
+  or customer behavior beyond the supplied evidence.
+- Do not recommend contacting a customer autonomously.
+- Return only the rewritten summary, without headings.
+
+Structured evidence:
+{json.dumps(evidence, ensure_ascii=False)}
+"""
+
+        try:
+            client = genai.Client(
+                api_key=LLMConfig.API_KEY,
+                http_options=types.HttpOptions(
+                    timeout=int(LLMConfig.TIMEOUT * 1000)
+                ),
+            )
+
+            response = client.models.generate_content(
+                model=LLMConfig.MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    max_output_tokens=120,
+                ),
+            )
+
+            summary = (response.text or "").strip()
+
+            if not GeminiExplainer._is_valid_summary(
+                summary,
+                action,
+                score,
+            ):
+                fallback_result["reason"] = "invalid_response"
+                return fallback_result
+
+            return {
+                "summary": summary,
+                "status": "completed",
+                "provider": "gemini",
+                "model": LLMConfig.MODEL,
+                "reason": "none",
+            }
+
+        except Exception as exc:
+            fallback_result["reason"] = (
+                "timeout"
+                if "timeout" in type(exc).__name__.lower()
+                else "provider_error"
+            )
+            return fallback_result
+
+    @staticmethod
+    def _is_valid_summary(
+        summary: str,
+        action: str,
+        score,
+    ) -> bool:
+        if not summary:
+            return False
+
+        if len(summary) > GeminiExplainer.MAX_SUMMARY_LENGTH:
+            return False
+
+        if "\n" in summary or "\r" in summary:
+            return False
+
+        required_values = [
+            action,
+            str(score),
+        ]
+
+        normalized_summary = summary.casefold()
+
+        return all(
+            value.casefold() in normalized_summary
+            for value in required_values
+        )
+</file>
+
+<file path="backend/app/services/llm_config.py">
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = BACKEND_DIR / ".env"
+
+load_dotenv(ENV_FILE)
+
+
+class LLMConfig:
+    PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+
+    MODEL = os.getenv(
+        "GEMINI_MODEL",
+        "gemini-3.5-flash-lite",
+    ).strip()
+
+    API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
+    TIMEOUT = float(os.getenv("LLM_TIMEOUT", "15"))
+
+    @classmethod
+    def is_configured(cls) -> bool:
+        return (
+            cls.PROVIDER == "gemini"
+            and bool(cls.API_KEY)
+            and bool(cls.MODEL)
+        )
 </file>
 
 <file path="backend/app/services/obligation_service.py">
@@ -2313,6 +2948,10 @@ class PersistenceService:
         )
 </file>
 
+<file path="backend/app/__init__.py">
+
+</file>
+
 <file path="backend/app/worker.py">
 import argparse
 import logging
@@ -2798,7 +3437,7 @@ def downgrade() -> None:
 """create P01 durable data and audit schema
 
 Revision ID: 199738f2edd0
-Revises: 
+Revises:
 Create Date: 2026-11-25 07:43:12.521007
 
 """
@@ -3279,6 +3918,10 @@ def downgrade() -> None:
     ${downgrades if downgrades else "pass"}
 </file>
 
+<file path="backend/tests/__init__.py">
+
+</file>
+
 <file path="backend/tests/conftest.py">
 import os
 from pathlib import Path
@@ -3384,6 +4027,293 @@ def p01_db_session(p01_test_engine):
     finally:
         db.close()
         clear_test_records(p01_test_engine)
+</file>
+
+<file path="backend/tests/test_gemini_explainer.py">
+from datetime import datetime, timezone
+
+import pytest
+
+from app.models.lead import LeadRecord
+from app.services.context_builder import ContextBuilder
+from app.services.explanation_service import ExplanationService
+from app.services.gemini_explainer import GeminiExplainer
+
+
+@pytest.fixture
+def workflow_context():
+    lead = LeadRecord(
+        lead_id="LEAD-GEMINI-001",
+        source="Website",
+        created_at=datetime(2026, 11, 10, tzinfo=timezone.utc),
+        last_contact_at=datetime(2026, 11, 12, tzinfo=timezone.utc),
+        declared_need="Enterprise software",
+        stage="Qualified",
+        contact_available=True,
+        pending_follow_up=True,
+    )
+
+    context = ContextBuilder.build(lead)
+
+    context.final_recommendation = {
+        "action": "FOLLOW_UP_NOW",
+        "priority_score": 95,
+        "triggered_rules": ["OVERDUE_FOLLOW_UP"],
+        "reasons": ["Follow-up is overdue"],
+    }
+
+    ExplanationService.build(context)
+
+    return context
+from types import SimpleNamespace
+
+
+def test_gemini_success_returns_valid_summary(
+    workflow_context,
+    monkeypatch,
+):
+    expected_summary = (
+        "LEAD-GEMINI-001 receives FOLLOW_UP_NOW "
+        "with a priority score of 95/100."
+    )
+
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            return SimpleNamespace(text=expected_summary)
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "completed"
+    assert result["provider"] == "gemini"
+    assert result["summary"] == expected_summary
+    assert result["reason"] == "none"
+def test_gemini_provider_error_uses_deterministic_fallback(
+    workflow_context,
+    monkeypatch,
+):
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            raise RuntimeError("Simulated provider failure")
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    original_summary = workflow_context.explanation["summary"]
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "fallback"
+    assert result["reason"] == "provider_error"
+    assert result["summary"] == original_summary
+    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+    assert workflow_context.final_recommendation["priority_score"] == 95
+def test_gemini_timeout_uses_deterministic_fallback(
+    workflow_context,
+    monkeypatch,
+):
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            raise TimeoutError("Simulated Gemini timeout")
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    original_summary = workflow_context.explanation["summary"]
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "fallback"
+    assert result["reason"] == "timeout"
+    assert result["summary"] == original_summary
+    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+    assert workflow_context.final_recommendation["priority_score"] == 95
+def test_gemini_invalid_response_uses_deterministic_fallback(
+    workflow_context,
+    monkeypatch,
+):
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            return SimpleNamespace(
+                text="This lead may be worth reviewing."
+            )
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    original_summary = workflow_context.explanation["summary"]
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "fallback"
+    assert result["reason"] == "invalid_response"
+    assert result["summary"] == original_summary
+    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+    assert workflow_context.final_recommendation["priority_score"] == 95
+def test_gemini_missing_configuration_uses_fallback(
+    workflow_context,
+    monkeypatch,
+):
+    def unexpected_client_call(**kwargs):
+        raise AssertionError(
+            "Gemini client should not be created when unconfigured"
+        )
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        unexpected_client_call,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: False),
+    )
+
+    original_summary = workflow_context.explanation["summary"]
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "fallback"
+    assert result["reason"] == "not_configured"
+    assert result["summary"] == original_summary
+def test_gemini_prompt_excludes_lead_identifier(
+    workflow_context,
+    monkeypatch,
+):
+    captured_prompt = {}
+
+    expected_summary = (
+        "FOLLOW_UP_NOW with a priority score of 95/100."
+    )
+
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            captured_prompt["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=expected_summary)
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    result = GeminiExplainer.enhance(workflow_context)
+
+    assert result["status"] == "completed"
+    assert "FOLLOW_UP_NOW" in captured_prompt["contents"]
+    assert "95" in captured_prompt["contents"]
+    assert "LEAD-GEMINI-001" not in captured_prompt["contents"]
+def test_gemini_preserves_request_data_recommendation(
+    monkeypatch,
+):
+    lead = LeadRecord(
+        lead_id="LEAD-MISSING-CONTACT",
+        source="Website",
+        created_at=datetime(2026, 11, 10, tzinfo=timezone.utc),
+        stage="New",
+        contact_available=False,
+    )
+
+    context = ContextBuilder.build(lead)
+
+    context.final_recommendation = {
+        "action": "REQUEST_DATA",
+        "priority_score": 0,
+        "triggered_rules": [],
+        "reasons": ["Mandatory contact information is missing"],
+    }
+
+    ExplanationService.build(context)
+
+    expected_summary = (
+        "REQUEST_DATA with a priority score of 0/100 "
+        "because mandatory contact information is missing."
+    )
+
+    class MockModels:
+        @staticmethod
+        def generate_content(**kwargs):
+            return SimpleNamespace(text=expected_summary)
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.models = MockModels()
+
+    monkeypatch.setattr(
+        "app.services.gemini_explainer.genai.Client",
+        MockClient,
+    )
+
+    monkeypatch.setattr(
+        "app.services.llm_config.LLMConfig.is_configured",
+        classmethod(lambda cls: True),
+    )
+
+    result = GeminiExplainer.enhance(context)
+
+    assert result["status"] == "completed"
+    assert result["summary"] == expected_summary
+    assert context.final_recommendation["action"] == "REQUEST_DATA"
+    assert context.final_recommendation["priority_score"] == 0
 </file>
 
 <file path="backend/tests/test_obligations.py">
@@ -4848,16 +5778,74 @@ def test_separate_worker_process_picks_up_and_persists_job(
         assert evaluation_audit.actor_id == user.id
 </file>
 
+<file path="backend/.dockerignore">
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+</file>
+
+<file path="backend/.env.example">
+# Google Gemini configuration
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+
+# LLM service configuration
+LLM_PROVIDER=gemini
+LLM_TIMEOUT=15
+</file>
+
+<file path="backend/.gitignore">
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test and coverage files
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE and editor files
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+</file>
+
 <file path="docs/p01-validation.md">
 # P01 — Durable Data, Scope and Audit Validation
 
-**Case ID:** AA007  
-**Case Study:** Lead Follow-up Prioritization Intelligence  
-**Product:** APEX — Lead Intelligence Platform  
-**Phase:** P01 — Durable Data, Scope and Audit  
-**Validation:** P01-V01  
-**Environment:** Local Docker Compose with synthetic validation data  
-**Status:** P01-V01 local validation passed; evidence package assembled; final Git review pending
+- **Case ID:** AA007
+- **Case Study:** Lead Follow-up Prioritization Intelligence
+- **Product:** APEX — Lead Intelligence Platform
+- **Phase:** P01 — Durable Data, Scope and Audit
+- **Validation:** P01-V01
+- **Environment:** Local Docker Compose with synthetic validation data
+- **Status:** P01-V01 local validation passed; evidence package reviewed; feature branch pushed and merged into Development main.
 
 ## 1. Objective
 
@@ -4960,1319 +5948,8 @@ The evidence package contains three screenshots and a refreshed Repomix source s
 - [x] Repomix security scan passed
 - [x] Local credential exclusion verified
 - [x] Repomix SHA-256 recorded separately
-- [ ] Final Git status and change review
-- [ ] Final P01 evidence review
-</file>
-
-<file path="alembic.ini">
-# A generic, single database configuration.
-
-[alembic]
-# path to migration scripts.
-# this is typically a path given in POSIX (e.g. forward slashes)
-# format, relative to the token %(here)s which refers to the location of this
-# ini file
-script_location = %(here)s/backend/migrations
-
-# template used to generate migration file names; The default value is %%(rev)s_%%(slug)s
-# Uncomment the line below if you want the files to be prepended with date and time
-# see https://alembic.sqlalchemy.org/en/latest/tutorial.html#editing-the-ini-file
-# for all available tokens
-# file_template = %%(year)d_%%(month).2d_%%(day).2d_%%(hour).2d%%(minute).2d-%%(rev)s_%%(slug)s
-# Or organize into date-based subdirectories (requires recursive_version_locations = true)
-# file_template = %%(year)d/%%(month).2d/%%(day).2d_%%(hour).2d%%(minute).2d_%%(second).2d_%%(rev)s_%%(slug)s
-
-# sys.path path, will be prepended to sys.path if present.
-# defaults to the current working directory.  for multiple paths, the path separator
-# is defined by "path_separator" below.
-prepend_sys_path = .
-
-
-# timezone to use when rendering the date within the migration file
-# as well as the filename.
-# If specified, requires the tzdata library which can be installed by adding
-# `alembic[tz]` to the pip requirements.
-# string value is passed to ZoneInfo()
-# leave blank for localtime
-# timezone =
-
-# max length of characters to apply to the "slug" field
-# truncate_slug_length = 40
-
-# set to 'true' to run the environment during
-# the 'revision' command, regardless of autogenerate
-# revision_environment = false
-
-# set to 'true' to allow .pyc and .pyo files without
-# a source .py file to be detected as revisions in the
-# versions/ directory
-# sourceless = false
-
-# version location specification; This defaults
-# to <script_location>/versions.  When using multiple version
-# directories, initial revisions must be specified with --version-path.
-# The path separator used here should be the separator specified by "path_separator"
-# below.
-# version_locations = %(here)s/bar:%(here)s/bat:%(here)s/alembic/versions
-
-# path_separator; This indicates what character is used to split lists of file
-# paths, including version_locations and prepend_sys_path within configparser
-# files such as alembic.ini.
-# The default rendered in new alembic.ini files is "os", which uses os.pathsep
-# to provide os-dependent path splitting.
-#
-# Note that in order to support legacy alembic.ini files, this default does NOT
-# take place if path_separator is not present in alembic.ini.  If this
-# option is omitted entirely, fallback logic is as follows:
-#
-# 1. Parsing of the version_locations option falls back to using the legacy
-#    "version_path_separator" key, which if absent then falls back to the legacy
-#    behavior of splitting on spaces and/or commas.
-# 2. Parsing of the prepend_sys_path option falls back to the legacy
-#    behavior of splitting on spaces, commas, or colons.
-#
-# Valid values for path_separator are:
-#
-# path_separator = :
-# path_separator = ;
-# path_separator = space
-# path_separator = newline
-#
-# Use os.pathsep. Default configuration used for new projects.
-path_separator = os
-
-# set to 'true' to search source files recursively
-# in each "version_locations" directory
-# new in Alembic version 1.10
-# recursive_version_locations = false
-
-# the output encoding used when revision files
-# are written from script.py.mako
-# output_encoding = utf-8
-
-# database URL.  This is consumed by the user-maintained env.py script only.
-# other means of configuring database URLs may be customized within the env.py
-# file.
-
-
-[post_write_hooks]
-# post_write_hooks defines scripts or Python functions that are run
-# on newly generated revision scripts.  See the documentation for further
-# detail and examples
-
-# format using "black" - use the console_scripts runner, against the "black" entrypoint
-# hooks = black
-# black.type = console_scripts
-# black.entrypoint = black
-# black.options = -l 79 REVISION_SCRIPT_FILENAME
-
-# lint with attempts to fix using "ruff" - use the module runner, against the "ruff" module
-# hooks = ruff
-# ruff.type = module
-# ruff.module = ruff
-# ruff.options = check --fix REVISION_SCRIPT_FILENAME
-
-# Alternatively, use the exec runner to execute a binary found on your PATH
-# hooks = ruff
-# ruff.type = exec
-# ruff.executable = ruff
-# ruff.options = check --fix REVISION_SCRIPT_FILENAME
-
-# Logging configuration.  This is also consumed by the user-maintained
-# env.py script only.
-[loggers]
-keys = root,sqlalchemy,alembic
-
-[handlers]
-keys = console
-
-[formatters]
-keys = generic
-
-[logger_root]
-level = WARNING
-handlers = console
-qualname =
-
-[logger_sqlalchemy]
-level = WARNING
-handlers =
-qualname = sqlalchemy.engine
-
-[logger_alembic]
-level = INFO
-handlers =
-qualname = alembic
-
-[handler_console]
-class = StreamHandler
-args = (sys.stderr,)
-level = NOTSET
-formatter = generic
-
-[formatter_generic]
-format = %(levelname)-5.5s [%(name)s] %(message)s
-datefmt = %H:%M:%S
-</file>
-
-<file path="backend/app/agents/__init__.py">
-
-</file>
-
-<file path="backend/app/agents/engagement_agent.py">
-from app.models.agent_outputs import EngagementOutput
-from app.models.workflow import WorkflowContext
-
-
-class EngagementAgent:
-
-    # Provisional MVP weights, not prescribed Product Bible values.
-    EVENT_WEIGHTS = {
-        "inquiry": 15,
-        "email_response": 10,
-        "meeting_attended": 20,
-        "follow_up_response": 10,
-    }
-
-    @classmethod
-    def run(cls, context: WorkflowContext) -> EngagementOutput:
-        total_score = 0
-        recognized_events = []
-
-        for event in context.engagement_events:
-            event_type = event.event_type.strip().lower()
-
-            if event_type in cls.EVENT_WEIGHTS:
-                total_score += cls.EVENT_WEIGHTS[event_type]
-                recognized_events.append(event_type)
-
-        result = EngagementOutput(
-            score=min(total_score, 40),
-            event_count=len(recognized_events),
-            recognized_events=recognized_events,
-            reason=(
-                f"{len(recognized_events)} recognized engagement "
-                f"events contributed to the score."
-            ),
-        )
-
-        context.engagement_score = result.score
-        context.agent_outputs["engagement"] = result.model_dump()
-
-        return result
-</file>
-
-<file path="backend/app/agents/fit_sla_agent.py">
-from datetime import timezone
-
-from app.models.agent_outputs import FitSLAOutput
-from app.models.workflow import WorkflowContext
-
-
-class FitSLAAgent:
-
-    @staticmethod
-    def run(context: WorkflowContext) -> FitSLAOutput:
-        lead = context.lead_record
-
-        # Provisional MVP fit-scoring assumption.
-        if lead.declared_need and lead.declared_need.strip():
-            fit_score = 30
-            fit_reason = "A declared business need is available."
-        else:
-            fit_score = 0
-            fit_reason = "No declared business need is available."
-
-        sla_flags = []
-
-        if lead.pending_follow_up:
-            if lead.follow_up_due_at is None:
-                sla_flags.append("FOLLOW_UP_DUE_DATE_MISSING")
-            else:
-                due_at = lead.follow_up_due_at
-
-                if due_at.tzinfo is None:
-                    due_at = due_at.replace(
-                        tzinfo=timezone.utc
-                    )
-
-                now = context.started_at
-
-                if due_at < now:
-                    sla_flags.append("FOLLOW_UP_OVERDUE")
-
-        result = FitSLAOutput(
-            fit_score=fit_score,
-            sla_flags=sla_flags,
-            reason=fit_reason,
-        )
-
-        context.fit_score = result.fit_score
-        context.sla_flags = result.sla_flags
-        context.agent_outputs["fit_sla"] = result.model_dump()
-
-        return result
-</file>
-
-<file path="backend/app/agents/lead_intake_agent.py">
-from app.models.agent_outputs import LeadIntakeOutput
-from app.models.workflow import WorkflowContext
-
-
-class LeadIntakeAgent:
-
-    @staticmethod
-    def run(context: WorkflowContext) -> LeadIntakeOutput:
-        lead = context.lead_record
-        errors = []
-
-        if not lead.lead_id.strip():
-            errors.append("Lead ID is missing.")
-
-        if not lead.source.strip():
-            errors.append("Lead source is missing.")
-
-        if not lead.stage.strip():
-            errors.append("Lead stage is missing.")
-
-        if not lead.contact_available:
-            errors.append("Mandatory contact information is unavailable.")
-
-        if errors:
-            result = LeadIntakeOutput(
-                status="invalid",
-                validated_lead=None,
-                errors=errors,
-            )
-        else:
-            validated_lead = lead.model_dump(mode="json")
-
-            result = LeadIntakeOutput(
-                status="valid",
-                validated_lead=validated_lead,
-                errors=[],
-            )
-
-            context.validated_lead = validated_lead
-
-        context.agent_outputs["lead_intake"] = result.model_dump()
-
-        if errors:
-            context.errors.extend(errors)
-
-        return result
-</file>
-
-<file path="backend/app/agents/lead_priority_agent.py">
-from app.models.agent_outputs import LeadPriorityOutput
-from app.models.workflow import WorkflowContext
-
-
-class LeadPriorityAgent:
-
-    @staticmethod
-    def run(context: WorkflowContext) -> LeadPriorityOutput:
-
-        recency = context.recency_score or 0
-        engagement = context.engagement_score or 0
-        fit = context.fit_score or 0
-
-        priority_score = min(
-            recency + engagement + fit,
-            100,
-        )
-
-        triggered_rules = []
-        reasons = []
-
-        # Rule 1: Missing mandatory contact information.
-        intake_output = context.agent_outputs.get(
-            "lead_intake", {}
-        )
-
-        if intake_output.get("status") == "invalid":
-            action = "REQUEST_DATA"
-            triggered_rules.append("MISSING_MANDATORY_DATA")
-            reasons.append(
-                "Mandatory lead information is missing or invalid."
-            )
-
-        # Rule 2: Overdue committed follow-up.
-        elif "FOLLOW_UP_OVERDUE" in context.sla_flags:
-            action = "FOLLOW_UP_NOW"
-            triggered_rules.append("OVERDUE_FOLLOW_UP")
-            reasons.append(
-                "A committed follow-up is overdue."
-            )
-
-        # Rule 3: High priority score.
-        elif priority_score >= 70:
-            action = "FOLLOW_UP_NOW"
-            triggered_rules.append("HIGH_PRIORITY_SCORE")
-            reasons.append(
-                "The lead has a high combined priority score."
-            )
-
-        # Rule 4: Moderate priority score.
-        elif priority_score >= 40:
-            action = "FOLLOW_UP_SOON"
-            triggered_rules.append("MODERATE_PRIORITY_SCORE")
-            reasons.append(
-                "The lead has a moderate combined priority score."
-            )
-
-        # Rule 5: Low priority score.
-        else:
-            action = "NURTURE"
-            triggered_rules.append("LOW_PRIORITY_SCORE")
-            reasons.append(
-                "The lead has a low combined priority score."
-            )
-
-        result = LeadPriorityOutput(
-            priority_score=priority_score,
-            action=action,
-            triggered_rules=triggered_rules,
-            reasons=reasons,
-        )
-
-        context.final_recommendation = result.model_dump()
-        context.agent_outputs["lead_priority"] = (
-            result.model_dump()
-        )
-
-        return result
-</file>
-
-<file path="backend/app/agents/recency_agent.py">
-from datetime import timezone
-
-from app.models.agent_outputs import RecencyOutput
-from app.models.workflow import WorkflowContext
-
-
-class RecencyAgent:
-
-    @staticmethod
-    def run(context: WorkflowContext) -> RecencyOutput:
-        last_contact = context.lead_record.last_contact_at
-
-        if last_contact is None:
-            result = RecencyOutput(
-                score=0,
-                days_since_last_contact=None,
-                reason="No previous contact date is available.",
-            )
-        else:
-            now = context.started_at
-
-            if last_contact.tzinfo is None:
-                last_contact = last_contact.replace(
-                    tzinfo=timezone.utc
-                )
-
-            days = max(
-                0,
-                (now - last_contact).days,
-            )
-
-            # Provisional scoring assumptions for the MVP.
-            if days <= 7:
-                score = 30
-            elif days <= 30:
-                score = 20
-            elif days <= 60:
-                score = 10
-            else:
-                score = 0
-
-            result = RecencyOutput(
-                score=score,
-                days_since_last_contact=days,
-                reason=f"Last contact was {days} days ago.",
-            )
-
-        context.recency_score = result.score
-        context.agent_outputs["recency"] = result.model_dump()
-
-        return result
-</file>
-
-<file path="backend/app/api/__init__.py">
-
-</file>
-
-<file path="backend/app/data/__init__.py">
-
-</file>
-
-<file path="backend/app/data/seed_leads.py">
-from datetime import datetime, timezone, timedelta
-
-from app.models.lead import LeadRecord, EngagementEvent
-
-
-def get_seed_scenarios():
-
-    now = datetime.now(timezone.utc)
-
-    hot_lead = LeadRecord(
-        lead_id="LEAD-HOT-001",
-        source="Website",
-        created_at=now - timedelta(days=5),
-        last_contact_at=now - timedelta(days=2),
-        declared_need="Enterprise software",
-        stage="New",
-        contact_available=True,
-        pending_follow_up=True,
-        follow_up_due_at=now - timedelta(days=1),
-    )
-
-    hot_events = [
-        EngagementEvent(
-            event_id="HOT-E1",
-            event_type="inquiry",
-            occurred_at=now - timedelta(hours=2),
-        ),
-        EngagementEvent(
-            event_id="HOT-E2",
-            event_type="meeting_attended",
-            occurred_at=now - timedelta(hours=1),
-        ),
-    ]
-
-    warm_lead = LeadRecord(
-        lead_id="LEAD-WARM-001",
-        source="Referral",
-        created_at=now - timedelta(days=20),
-        last_contact_at=now - timedelta(days=15),
-        declared_need="CRM implementation",
-        stage="Contacted",
-        contact_available=True,
-    )
-
-    warm_events = [
-        EngagementEvent(
-            event_id="WARM-E1",
-            event_type="inquiry",
-            occurred_at=now - timedelta(days=3),
-        ),
-    ]
-
-    stale_lead = LeadRecord(
-        lead_id="LEAD-STALE-001",
-        source="Website",
-        created_at=now - timedelta(days=90),
-        last_contact_at=now - timedelta(days=75),
-        declared_need=None,
-        stage="New",
-        contact_available=True,
-    )
-
-    stale_events = []
-
-    return {
-        "hot": {
-            "description": "Recent inquiry with high fit and overdue follow-up.",
-            "lead": hot_lead,
-            "engagement_events": hot_events,
-        },
-        "warm": {
-            "description": "Moderate engagement with a valid declared need.",
-            "lead": warm_lead,
-            "engagement_events": warm_events,
-        },
-        "stale": {
-            "description": "Old lead with no recognized engagement.",
-            "lead": stale_lead,
-            "engagement_events": stale_events,
-        },
-    }
-</file>
-
-<file path="backend/app/models/__init__.py">
-
-</file>
-
-<file path="backend/app/models/agent_outputs.py">
-from typing import List, Optional
-
-from pydantic import BaseModel, Field
-
-
-class LeadIntakeOutput(BaseModel):
-    agent_name: str = "Lead Intake Agent"
-    status: str
-    validated_lead: Optional[dict] = None
-    errors: List[str] = Field(default_factory=list)
-
-
-class RecencyOutput(BaseModel):
-    agent_name: str = "Recency Agent"
-    score: float
-    days_since_last_contact: Optional[int] = None
-    reason: str
-
-
-class EngagementOutput(BaseModel):
-    agent_name: str = "Engagement Agent"
-    score: float
-    event_count: int
-    recognized_events: List[str] = Field(default_factory=list)
-    reason: str
-
-
-class FitSLAOutput(BaseModel):
-    agent_name: str = "Fit & SLA Agent"
-    fit_score: float
-    sla_flags: List[str] = Field(default_factory=list)
-    reason: str
-
-
-class LeadPriorityOutput(BaseModel):
-    agent_name: str = "Lead Priority Decision Agent"
-    priority_score: float
-    action: str
-    triggered_rules: List[str] = Field(default_factory=list)
-    reasons: List[str] = Field(default_factory=list)
-</file>
-
-<file path="backend/app/models/lead.py">
-from datetime import datetime
-from typing import Optional
-
-from pydantic import BaseModel, Field
-
-
-class EngagementEvent(BaseModel):
-    event_id: str
-    event_type: str
-    occurred_at: datetime
-
-
-class LeadRecord(BaseModel):
-    lead_id: str = Field(..., min_length=1)
-    source: str = Field(..., min_length=1)
-
-    created_at: datetime
-    last_contact_at: Optional[datetime] = None
-
-    declared_need: Optional[str] = None
-    stage: str = Field(..., min_length=1)
-
-    contact_available: bool = True
-
-    pending_follow_up: bool = False
-    follow_up_due_at: Optional[datetime] = None
-</file>
-
-<file path="backend/app/rules/__init__.py">
-
-</file>
-
-<file path="backend/app/services/__init__.py">
-
-</file>
-
-<file path="backend/app/services/context_builder.py">
-from typing import List
-
-from app.models.lead import EngagementEvent, LeadRecord
-from app.models.workflow import WorkflowContext
-
-
-class ContextBuilder:
-
-    @staticmethod
-    def build(
-        lead_record: LeadRecord,
-        engagement_events: List[EngagementEvent] | None = None,
-    ) -> WorkflowContext:
-
-        normalized_lead = lead_record.model_copy(
-            update={
-                "source": lead_record.source.strip(),
-                "stage": lead_record.stage.strip(),
-            }
-        )
-
-        context = WorkflowContext(
-            lead_record=normalized_lead,
-            engagement_events=engagement_events or [],
-        )
-
-        context.validated_lead = normalized_lead.model_dump(
-            mode="json"
-        )
-
-        return context
-</file>
-
-<file path="backend/app/services/explanation_service.py">
-from app.models.workflow import WorkflowContext
-
-
-class ExplanationService:
-
-    @staticmethod
-    def build(context: WorkflowContext) -> dict:
-
-        agent_names = {
-            "lead_intake": "Lead Intake Agent",
-            "recency": "Recency Agent",
-            "engagement": "Engagement Agent",
-            "fit_sla": "Fit & SLA Agent",
-            "lead_priority": "Lead Priority Decision Agent",
-        }
-
-        executed_agents = [
-            agent_names[key]
-            for key in context.agent_outputs
-            if key in agent_names
-        ]
-
-        recommendation = context.final_recommendation or {}
-
-        action = recommendation.get(
-            "action",
-            "NOT_AVAILABLE",
-        )
-
-        score = recommendation.get(
-            "priority_score",
-            0,
-        )
-
-        triggered_rules = recommendation.get(
-            "triggered_rules",
-            [],
-        )
-
-        reasons = recommendation.get(
-            "reasons",
-            [],
-        )
-
-        explanation = {
-            "summary": (
-                f"Lead {context.lead_record.lead_id} "
-                f"received the recommendation {action} "
-                f"with a priority score of {score}/100."
-            ),
-            "executed_agents": executed_agents,
-            "score_breakdown": {
-                "recency": context.recency_score,
-                "engagement": context.engagement_score,
-                "fit": context.fit_score,
-            },
-            "triggered_rules": triggered_rules,
-            "reasons": reasons,
-            "limitations": list(context.errors),
-        }
-
-        context.explanation = explanation
-
-        return explanation
-</file>
-
-<file path="backend/app/services/gemini_explainer.py">
-import json
-
-from google import genai
-from google.genai import types
-
-from app.models.workflow import WorkflowContext
-from app.services.llm_config import LLMConfig
-
-
-class GeminiExplainer:
-
-    MAX_SUMMARY_LENGTH = 500
-
-    @staticmethod
-    def enhance(context: WorkflowContext) -> dict:
-        explanation = context.explanation or {}
-        recommendation = context.final_recommendation or {}
-
-        fallback_summary = explanation.get("summary", "")
-
-        fallback_result = {
-            "summary": fallback_summary,
-            "status": "fallback",
-            "provider": "gemini",
-            "model": LLMConfig.MODEL,
-            "reason": "provider_unavailable",
-        }
-
-        if not LLMConfig.is_configured():
-            fallback_result["reason"] = "not_configured"
-            return fallback_result
-
-        action = recommendation.get("action", "NOT_AVAILABLE")
-        score = recommendation.get("priority_score", 0)
-
-        # Do not send the lead identifier to the external LLM.
-        evidence = {
-            "recommendation": action,
-            "priority_score": score,
-            "score_breakdown": explanation.get(
-                "score_breakdown", {}
-            ),
-            "triggered_rules": explanation.get(
-                "triggered_rules", []
-            ),
-            "reasons": explanation.get("reasons", []),
-            "executed_agents": explanation.get(
-                "executed_agents", []
-            ),
-        }
-
-        prompt = f"""
-You are an explanation assistant for a deterministic sales
-lead prioritization system.
-
-Rewrite the existing decision explanation into a clear,
-professional summary of one or two sentences.
-
-Use ONLY the supplied structured evidence.
-
-Mandatory requirements:
-- Preserve the exact recommendation action.
-- Preserve the exact priority score out of 100.
-- Do not invent facts or add unsupported reasons.
-- Do not change, reinterpret, or question the decision.
-- Do not make predictions or promises.
-- Do not make claims about health, legal compliance,
-  or customer behavior beyond the supplied evidence.
-- Do not recommend contacting a customer autonomously.
-- Return only the rewritten summary, without headings.
-
-Structured evidence:
-{json.dumps(evidence, ensure_ascii=False)}
-"""
-
-        try:
-            client = genai.Client(
-                api_key=LLMConfig.API_KEY,
-                http_options=types.HttpOptions(
-                    timeout=int(LLMConfig.TIMEOUT * 1000)
-                ),
-            )
-
-            response = client.models.generate_content(
-                model=LLMConfig.MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.2,
-                    max_output_tokens=120,
-                ),
-            )
-
-            summary = (response.text or "").strip()
-
-            if not GeminiExplainer._is_valid_summary(
-                summary,
-                action,
-                score,
-            ):
-                fallback_result["reason"] = "invalid_response"
-                return fallback_result
-
-            return {
-                "summary": summary,
-                "status": "completed",
-                "provider": "gemini",
-                "model": LLMConfig.MODEL,
-                "reason": "none",
-            }
-
-        except Exception as exc:
-            fallback_result["reason"] = (
-                "timeout"
-                if "timeout" in type(exc).__name__.lower()
-                else "provider_error"
-            )
-            return fallback_result
-
-    @staticmethod
-    def _is_valid_summary(
-        summary: str,
-        action: str,
-        score,
-    ) -> bool:
-        if not summary:
-            return False
-
-        if len(summary) > GeminiExplainer.MAX_SUMMARY_LENGTH:
-            return False
-
-        if "\n" in summary or "\r" in summary:
-            return False
-
-        required_values = [
-            action,
-            str(score),
-        ]
-
-        normalized_summary = summary.casefold()
-
-        return all(
-            value.casefold() in normalized_summary
-            for value in required_values
-        )
-</file>
-
-<file path="backend/app/services/llm_config.py">
-import os
-from pathlib import Path
-
-from dotenv import load_dotenv
-
-
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-ENV_FILE = BACKEND_DIR / ".env"
-
-load_dotenv(ENV_FILE)
-
-
-class LLMConfig:
-    PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
-
-    MODEL = os.getenv(
-        "GEMINI_MODEL",
-        "gemini-3.5-flash-lite",
-    ).strip()
-
-    API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-
-    TIMEOUT = float(os.getenv("LLM_TIMEOUT", "15"))
-
-    @classmethod
-    def is_configured(cls) -> bool:
-        return (
-            cls.PROVIDER == "gemini"
-            and bool(cls.API_KEY)
-            and bool(cls.MODEL)
-        )
-</file>
-
-<file path="backend/app/services/workflow_state.py">
-from typing import List, TypedDict
-
-from app.models.lead import EngagementEvent, LeadRecord
-from app.models.workflow import WorkflowContext
-
-
-class WorkflowState(TypedDict, total=False):
-    """
-    Shared state passed between LangGraph workflow nodes.
-    """
-
-    lead_record: LeadRecord
-    engagement_events: List[EngagementEvent]
-
-    context: WorkflowContext
-
-    intake_valid: bool
-    execution_failed: bool
-
-    record_demo_audit: bool
-    enable_gemini_explanation: bool
-</file>
-
-<file path="backend/app/__init__.py">
-
-</file>
-
-<file path="backend/app/main.py">
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-from app.api.routes.leads import router as leads_router
-from app.api.routes.v1.leads import router as p01_leads_router
-from app.api.routes.v1.obligations import router as p01_obligations_router
-from app.db.session import dispose_engine
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage application resources during startup and shutdown."""
-    try:
-        yield
-    finally:
-        dispose_engine()
-
-
-app = FastAPI(
-    title="AA007 - Lead Follow-up Prioritization Intelligence",
-    description="Deterministic Agentic AI MVP for prioritizing sales lead follow-ups.",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-
-@app.get("/api/assistant/health")
-def health_check():
-    return {
-        "status": "healthy",
-        "application": "AA007 Lead Follow-up Prioritization Intelligence",
-        "version": "1.0.0",
-    }
-
-
-app.include_router(leads_router)
-app.include_router(p01_leads_router)
-app.include_router(p01_obligations_router)
-</file>
-
-<file path="backend/tests/__init__.py">
-
-</file>
-
-<file path="backend/tests/test_gemini_explainer.py">
-from datetime import datetime, timezone
-
-import pytest
-
-from app.models.lead import LeadRecord
-from app.services.context_builder import ContextBuilder
-from app.services.explanation_service import ExplanationService
-from app.services.gemini_explainer import GeminiExplainer
-
-
-@pytest.fixture
-def workflow_context():
-    lead = LeadRecord(
-        lead_id="LEAD-GEMINI-001",
-        source="Website",
-        created_at=datetime(2026, 11, 10, tzinfo=timezone.utc),
-        last_contact_at=datetime(2026, 11, 12, tzinfo=timezone.utc),
-        declared_need="Enterprise software",
-        stage="Qualified",
-        contact_available=True,
-        pending_follow_up=True,
-    )
-
-    context = ContextBuilder.build(lead)
-
-    context.final_recommendation = {
-        "action": "FOLLOW_UP_NOW",
-        "priority_score": 95,
-        "triggered_rules": ["OVERDUE_FOLLOW_UP"],
-        "reasons": ["Follow-up is overdue"],
-    }
-
-    ExplanationService.build(context)
-
-    return context
-from types import SimpleNamespace
-
-
-def test_gemini_success_returns_valid_summary(
-    workflow_context,
-    monkeypatch,
-):
-    expected_summary = (
-        "LEAD-GEMINI-001 receives FOLLOW_UP_NOW "
-        "with a priority score of 95/100."
-    )
-
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            return SimpleNamespace(text=expected_summary)
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "completed"
-    assert result["provider"] == "gemini"
-    assert result["summary"] == expected_summary
-    assert result["reason"] == "none"
-def test_gemini_provider_error_uses_deterministic_fallback(
-    workflow_context,
-    monkeypatch,
-):
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            raise RuntimeError("Simulated provider failure")
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    original_summary = workflow_context.explanation["summary"]
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "fallback"
-    assert result["reason"] == "provider_error"
-    assert result["summary"] == original_summary
-    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
-    assert workflow_context.final_recommendation["priority_score"] == 95
-def test_gemini_timeout_uses_deterministic_fallback(
-    workflow_context,
-    monkeypatch,
-):
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            raise TimeoutError("Simulated Gemini timeout")
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    original_summary = workflow_context.explanation["summary"]
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "fallback"
-    assert result["reason"] == "timeout"
-    assert result["summary"] == original_summary
-    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
-    assert workflow_context.final_recommendation["priority_score"] == 95
-def test_gemini_invalid_response_uses_deterministic_fallback(
-    workflow_context,
-    monkeypatch,
-):
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            return SimpleNamespace(
-                text="This lead may be worth reviewing."
-            )
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    original_summary = workflow_context.explanation["summary"]
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "fallback"
-    assert result["reason"] == "invalid_response"
-    assert result["summary"] == original_summary
-    assert workflow_context.final_recommendation["action"] == "FOLLOW_UP_NOW"
-    assert workflow_context.final_recommendation["priority_score"] == 95
-def test_gemini_missing_configuration_uses_fallback(
-    workflow_context,
-    monkeypatch,
-):
-    def unexpected_client_call(**kwargs):
-        raise AssertionError(
-            "Gemini client should not be created when unconfigured"
-        )
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        unexpected_client_call,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: False),
-    )
-
-    original_summary = workflow_context.explanation["summary"]
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "fallback"
-    assert result["reason"] == "not_configured"
-    assert result["summary"] == original_summary
-def test_gemini_prompt_excludes_lead_identifier(
-    workflow_context,
-    monkeypatch,
-):
-    captured_prompt = {}
-
-    expected_summary = (
-        "FOLLOW_UP_NOW with a priority score of 95/100."
-    )
-
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            captured_prompt["contents"] = kwargs["contents"]
-            return SimpleNamespace(text=expected_summary)
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    result = GeminiExplainer.enhance(workflow_context)
-
-    assert result["status"] == "completed"
-    assert "FOLLOW_UP_NOW" in captured_prompt["contents"]
-    assert "95" in captured_prompt["contents"]
-    assert "LEAD-GEMINI-001" not in captured_prompt["contents"]
-def test_gemini_preserves_request_data_recommendation(
-    monkeypatch,
-):
-    lead = LeadRecord(
-        lead_id="LEAD-MISSING-CONTACT",
-        source="Website",
-        created_at=datetime(2026, 11, 10, tzinfo=timezone.utc),
-        stage="New",
-        contact_available=False,
-    )
-
-    context = ContextBuilder.build(lead)
-
-    context.final_recommendation = {
-        "action": "REQUEST_DATA",
-        "priority_score": 0,
-        "triggered_rules": [],
-        "reasons": ["Mandatory contact information is missing"],
-    }
-
-    ExplanationService.build(context)
-
-    expected_summary = (
-        "REQUEST_DATA with a priority score of 0/100 "
-        "because mandatory contact information is missing."
-    )
-
-    class MockModels:
-        @staticmethod
-        def generate_content(**kwargs):
-            return SimpleNamespace(text=expected_summary)
-
-    class MockClient:
-        def __init__(self, **kwargs):
-            self.models = MockModels()
-
-    monkeypatch.setattr(
-        "app.services.gemini_explainer.genai.Client",
-        MockClient,
-    )
-
-    monkeypatch.setattr(
-        "app.services.llm_config.LLMConfig.is_configured",
-        classmethod(lambda cls: True),
-    )
-
-    result = GeminiExplainer.enhance(context)
-
-    assert result["status"] == "completed"
-    assert result["summary"] == expected_summary
-    assert context.final_recommendation["action"] == "REQUEST_DATA"
-    assert context.final_recommendation["priority_score"] == 0
-</file>
-
-<file path="backend/.dockerignore">
-.venv/
-venv/
-env/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.coverage
-htmlcov/
-.env
-.env.*
-!.env.example
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
-</file>
-
-<file path="backend/.env.example">
-# Google Gemini configuration
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-3.5-flash-lite
-
-# LLM service configuration
-LLM_PROVIDER=gemini
-LLM_TIMEOUT=15
-</file>
-
-<file path="backend/.gitignore">
-# Python virtual environments
-.venv/
-venv/
-env/
-
-# Python cache files
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Test and coverage files
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Environment variables and secrets
-.env
-.env.*
-!.env.example
-
-# IDE and editor files
-.vscode/
-.idea/
-
-# Operating system files
-.DS_Store
-Thumbs.db
+- [x] Final Git status and change review
+- [x] Final P01 evidence review
 </file>
 
 <file path="frontend/public/favicon.svg">
@@ -6719,6 +6396,157 @@ Thumbs.db
 
 # Repomix output itself
 repomix-output.xml
+</file>
+
+<file path="alembic.ini">
+# A generic, single database configuration.
+
+[alembic]
+# path to migration scripts.
+# this is typically a path given in POSIX (e.g. forward slashes)
+# format, relative to the token %(here)s which refers to the location of this
+# ini file
+script_location = %(here)s/backend/migrations
+
+# template used to generate migration file names; The default value is %%(rev)s_%%(slug)s
+# Uncomment the line below if you want the files to be prepended with date and time
+# see https://alembic.sqlalchemy.org/en/latest/tutorial.html#editing-the-ini-file
+# for all available tokens
+# file_template = %%(year)d_%%(month).2d_%%(day).2d_%%(hour).2d%%(minute).2d-%%(rev)s_%%(slug)s
+# Or organize into date-based subdirectories (requires recursive_version_locations = true)
+# file_template = %%(year)d/%%(month).2d/%%(day).2d_%%(hour).2d%%(minute).2d_%%(second).2d_%%(rev)s_%%(slug)s
+
+# sys.path path, will be prepended to sys.path if present.
+# defaults to the current working directory.  for multiple paths, the path separator
+# is defined by "path_separator" below.
+prepend_sys_path = .
+
+
+# timezone to use when rendering the date within the migration file
+# as well as the filename.
+# If specified, requires the tzdata library which can be installed by adding
+# `alembic[tz]` to the pip requirements.
+# string value is passed to ZoneInfo()
+# leave blank for localtime
+# timezone =
+
+# max length of characters to apply to the "slug" field
+# truncate_slug_length = 40
+
+# set to 'true' to run the environment during
+# the 'revision' command, regardless of autogenerate
+# revision_environment = false
+
+# set to 'true' to allow .pyc and .pyo files without
+# a source .py file to be detected as revisions in the
+# versions/ directory
+# sourceless = false
+
+# version location specification; This defaults
+# to <script_location>/versions.  When using multiple version
+# directories, initial revisions must be specified with --version-path.
+# The path separator used here should be the separator specified by "path_separator"
+# below.
+# version_locations = %(here)s/bar:%(here)s/bat:%(here)s/alembic/versions
+
+# path_separator; This indicates what character is used to split lists of file
+# paths, including version_locations and prepend_sys_path within configparser
+# files such as alembic.ini.
+# The default rendered in new alembic.ini files is "os", which uses os.pathsep
+# to provide os-dependent path splitting.
+#
+# Note that in order to support legacy alembic.ini files, this default does NOT
+# take place if path_separator is not present in alembic.ini.  If this
+# option is omitted entirely, fallback logic is as follows:
+#
+# 1. Parsing of the version_locations option falls back to using the legacy
+#    "version_path_separator" key, which if absent then falls back to the legacy
+#    behavior of splitting on spaces and/or commas.
+# 2. Parsing of the prepend_sys_path option falls back to the legacy
+#    behavior of splitting on spaces, commas, or colons.
+#
+# Valid values for path_separator are:
+#
+# path_separator = :
+# path_separator = ;
+# path_separator = space
+# path_separator = newline
+#
+# Use os.pathsep. Default configuration used for new projects.
+path_separator = os
+
+# set to 'true' to search source files recursively
+# in each "version_locations" directory
+# new in Alembic version 1.10
+# recursive_version_locations = false
+
+# the output encoding used when revision files
+# are written from script.py.mako
+# output_encoding = utf-8
+
+# database URL.  This is consumed by the user-maintained env.py script only.
+# other means of configuring database URLs may be customized within the env.py
+# file.
+
+
+[post_write_hooks]
+# post_write_hooks defines scripts or Python functions that are run
+# on newly generated revision scripts.  See the documentation for further
+# detail and examples
+
+# format using "black" - use the console_scripts runner, against the "black" entrypoint
+# hooks = black
+# black.type = console_scripts
+# black.entrypoint = black
+# black.options = -l 79 REVISION_SCRIPT_FILENAME
+
+# lint with attempts to fix using "ruff" - use the module runner, against the "ruff" module
+# hooks = ruff
+# ruff.type = module
+# ruff.module = ruff
+# ruff.options = check --fix REVISION_SCRIPT_FILENAME
+
+# Alternatively, use the exec runner to execute a binary found on your PATH
+# hooks = ruff
+# ruff.type = exec
+# ruff.executable = ruff
+# ruff.options = check --fix REVISION_SCRIPT_FILENAME
+
+# Logging configuration.  This is also consumed by the user-maintained
+# env.py script only.
+[loggers]
+keys = root,sqlalchemy,alembic
+
+[handlers]
+keys = console
+
+[formatters]
+keys = generic
+
+[logger_root]
+level = WARNING
+handlers = console
+qualname =
+
+[logger_sqlalchemy]
+level = WARNING
+handlers =
+qualname = sqlalchemy.engine
+
+[logger_alembic]
+level = INFO
+handlers =
+qualname = alembic
+
+[handler_console]
+class = StreamHandler
+args = (sys.stderr,)
+level = NOTSET
+formatter = generic
+
+[formatter_generic]
+format = %(levelname)-5.5s [%(name)s] %(message)s
+datefmt = %H:%M:%S
 </file>
 
 <file path="repomix-p00-baseline.xml">
@@ -12367,6 +12195,112 @@ An explainable, deterministic-first, multi-agent approach to lead follow-up prio
 </files>
 </file>
 
+<file path="backend/app/agents/fit_sla_agent.py">
+from datetime import timezone
+
+from app.models.agent_outputs import FitSLAOutput
+from app.models.workflow import WorkflowContext
+
+
+class FitSLAAgent:
+
+    @staticmethod
+    def run(context: WorkflowContext) -> FitSLAOutput:
+        lead = context.lead_record
+
+        # Provisional MVP fit-scoring assumption.
+        if lead.declared_need and lead.declared_need.strip():
+            fit_score = 30
+            fit_reason = "A declared business need is available."
+        else:
+            fit_score = 0
+            fit_reason = "No declared business need is available."
+
+        sla_flags = []
+
+        if lead.pending_follow_up:
+            if lead.follow_up_due_at is None:
+                sla_flags.append("FOLLOW_UP_DUE_DATE_MISSING")
+            else:
+                due_at = lead.follow_up_due_at
+
+                if due_at.tzinfo is None:
+                    due_at = due_at.replace(
+                        tzinfo=timezone.utc
+                    )
+
+                now = context.started_at
+
+                if due_at < now:
+                    sla_flags.append("FOLLOW_UP_OVERDUE")
+
+        result = FitSLAOutput(
+            fit_score=fit_score,
+            sla_flags=sla_flags,
+            reason=fit_reason,
+        )
+
+        context.fit_score = result.fit_score
+        context.sla_flags = result.sla_flags
+        context.agent_outputs["fit_sla"] = result.model_dump()
+
+        return result
+</file>
+
+<file path="backend/app/agents/recency_agent.py">
+from datetime import timezone
+
+from app.models.agent_outputs import RecencyOutput
+from app.models.workflow import WorkflowContext
+
+
+class RecencyAgent:
+
+    @staticmethod
+    def run(context: WorkflowContext) -> RecencyOutput:
+        last_contact = context.lead_record.last_contact_at
+
+        if last_contact is None:
+            result = RecencyOutput(
+                score=0,
+                days_since_last_contact=None,
+                reason="No previous contact date is available.",
+            )
+        else:
+            now = context.started_at
+
+            if last_contact.tzinfo is None:
+                last_contact = last_contact.replace(
+                    tzinfo=timezone.utc
+                )
+
+            days = max(
+                0,
+                (now - last_contact).days,
+            )
+
+            # Provisional scoring assumptions for the MVP.
+            if days <= 7:
+                score = 30
+            elif days <= 30:
+                score = 20
+            elif days <= 60:
+                score = 10
+            else:
+                score = 0
+
+            result = RecencyOutput(
+                score=score,
+                days_since_last_contact=days,
+                reason=f"Last contact was {days} days ago.",
+            )
+
+        context.recency_score = result.score
+        context.agent_outputs["recency"] = result.model_dump()
+
+        return result
+</file>
+
 <file path="backend/app/api/routes/leads.py">
 from fastapi import APIRouter, HTTPException
 
@@ -12545,54 +12479,6 @@ class AuditRecord(BaseModel):
     )
 </file>
 
-<file path="backend/app/models/workflow.py">
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
-from uuid import uuid4
-
-from pydantic import BaseModel, Field
-
-from app.models.lead import EngagementEvent, LeadRecord
-
-
-class WorkflowContext(BaseModel):
-    workflow_id: str = Field(
-        default_factory=lambda: str(uuid4())
-    )
-
-    started_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
-
-    lead_record: LeadRecord
-    engagement_events: List[EngagementEvent] = Field(
-        default_factory=list
-    )
-
-    validated_lead: Optional[Dict[str, Any]] = None
-
-    recency_score: Optional[float] = None
-    engagement_score: Optional[float] = None
-    fit_score: Optional[float] = None
-
-    sla_flags: List[str] = Field(default_factory=list)
-
-    agent_outputs: Dict[str, Any] = Field(
-        default_factory=dict
-    )
-
-    final_recommendation: Optional[Dict[str, Any]] = None
-    explanation: Optional[Dict[str, Any]] = None
-    audit_reference: Optional[str] = None
-
-    workflow_status: str = "completed"
-
-    errors: List[str] = Field(default_factory=list)
-    execution_trace: List[Dict[str, str]] = Field(
-        default_factory=list
-    )
-</file>
-
 <file path="backend/app/services/audit_service.py">
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -12644,34 +12530,70 @@ class AuditService:
         return cls.audit_store.get(audit_reference)
 </file>
 
-<file path="backend/app/services/workflow_service.py">
-from typing import List
+<file path="backend/app/services/workflow_state.py">
+from typing import List, TypedDict
 
 from app.models.lead import EngagementEvent, LeadRecord
 from app.models.workflow import WorkflowContext
-from app.services.workflow_graph import build_workflow_graph
 
 
-class WorkflowService:
+class WorkflowState(TypedDict, total=False):
+    """
+    Shared state passed between LangGraph workflow nodes.
+    """
 
-    @staticmethod
-    def execute(
-        lead_record: LeadRecord,
-        engagement_events: List[EngagementEvent] | None = None,
-        record_demo_audit: bool = True,
-        enable_gemini_explanation: bool = True,
-    ) -> WorkflowContext:
+    lead_record: LeadRecord
+    engagement_events: List[EngagementEvent]
 
-        workflow = build_workflow_graph()
+    context: WorkflowContext
 
-        result = workflow.invoke({
-            "lead_record": lead_record,
-            "engagement_events": engagement_events or [],
-            "record_demo_audit": record_demo_audit,
-            "enable_gemini_explanation": enable_gemini_explanation,
-        })
+    intake_valid: bool
+    execution_failed: bool
 
-        return result["context"]
+    record_demo_audit: bool
+    enable_gemini_explanation: bool
+</file>
+
+<file path="backend/app/main.py">
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.routes.leads import router as leads_router
+from app.api.routes.v1.leads import router as p01_leads_router
+from app.api.routes.v1.obligations import router as p01_obligations_router
+from app.db.session import dispose_engine
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage application resources during startup and shutdown."""
+    try:
+        yield
+    finally:
+        dispose_engine()
+
+
+app = FastAPI(
+    title="AA007 - Lead Follow-up Prioritization Intelligence",
+    description="Deterministic Agentic AI MVP for prioritizing sales lead follow-ups.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/api/assistant/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "application": "AA007 Lead Follow-up Prioritization Intelligence",
+        "version": "1.0.0",
+    }
+
+
+app.include_router(leads_router)
+app.include_router(p01_leads_router)
+app.include_router(p01_obligations_router)
 </file>
 
 <file path="frontend/src/index.css">
@@ -12740,6 +12662,84 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 </file>
 
+<file path="backend/app/models/workflow.py">
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from app.models.lead import EngagementEvent, LeadRecord
+
+
+class WorkflowContext(BaseModel):
+    workflow_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+
+    started_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+    lead_record: LeadRecord
+    engagement_events: List[EngagementEvent] = Field(
+        default_factory=list
+    )
+
+    validated_lead: Optional[Dict[str, Any]] = None
+
+    recency_score: Optional[float] = None
+    engagement_score: Optional[float] = None
+    fit_score: Optional[float] = None
+
+    sla_flags: List[str] = Field(default_factory=list)
+
+    agent_outputs: Dict[str, Any] = Field(
+        default_factory=dict
+    )
+
+    final_recommendation: Optional[Dict[str, Any]] = None
+    explanation: Optional[Dict[str, Any]] = None
+    audit_reference: Optional[str] = None
+
+    workflow_status: str = "completed"
+
+    errors: List[str] = Field(default_factory=list)
+    execution_trace: List[Dict[str, str]] = Field(
+        default_factory=list
+    )
+</file>
+
+<file path="backend/app/services/workflow_service.py">
+from typing import List
+
+from app.models.lead import EngagementEvent, LeadRecord
+from app.models.workflow import WorkflowContext
+from app.services.workflow_graph import build_workflow_graph
+
+
+class WorkflowService:
+
+    @staticmethod
+    def execute(
+        lead_record: LeadRecord,
+        engagement_events: List[EngagementEvent] | None = None,
+        record_demo_audit: bool = True,
+        enable_gemini_explanation: bool = True,
+    ) -> WorkflowContext:
+
+        workflow = build_workflow_graph()
+
+        result = workflow.invoke({
+            "lead_record": lead_record,
+            "engagement_events": engagement_events or [],
+            "record_demo_audit": record_demo_audit,
+            "enable_gemini_explanation": enable_gemini_explanation,
+        })
+
+        return result["context"]
+</file>
+
 <file path="backend/Dockerfile">
 FROM python:3.11-slim
 
@@ -12775,423 +12775,6 @@ python-dotenv
 SQLAlchemy>=2.0,<3.0
 alembic>=1.13,<2.0
 psycopg[binary]>=3.2,<4.0
-</file>
-
-<file path="docker-compose.yml">
-services:
-  db:
-    image: postgres:16
-    container_name: aa007-postgres
-    env_file:
-      - ./backend/.env
-    ports:
-      - "5433:5432"
-    volumes:
-      - aa007-postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
-  backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    container_name: aa007-backend
-    env_file:
-      - ./backend/.env
-    expose:
-      - "8002"
-    depends_on:
-      db:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/assistant/health', timeout=5)"
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    container_name: aa007-frontend
-    environment:
-      BACKEND_URL: http://backend:8002
-    ports:
-      - "8080:80"
-    depends_on:
-      backend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-
-volumes:
-  aa007-postgres-data:
-</file>
-
-<file path="backend/app/services/workflow_graph.py">
-from langgraph.graph import END, START, StateGraph
-
-from app.models.workflow import WorkflowContext
-from app.services.workflow_state import WorkflowState
-
-from app.services.context_builder import ContextBuilder
-from app.services.explanation_service import ExplanationService
-from app.services.gemini_explainer import GeminiExplainer
-from app.services.audit_service import AuditService
-
-from app.agents.lead_intake_agent import LeadIntakeAgent
-from app.agents.recency_agent import RecencyAgent
-from app.agents.engagement_agent import EngagementAgent
-from app.agents.fit_sla_agent import FitSLAAgent
-from app.agents.lead_priority_agent import LeadPriorityAgent
-
-
-def add_trace(
-    context: WorkflowContext,
-    node: str,
-    status: str,
-) -> None:
-    context.execution_trace.append({
-        "node": node,
-        "status": status,
-    })
-
-
-def build_context_node(state: WorkflowState) -> dict:
-    context = ContextBuilder.build(
-        state["lead_record"],
-        state.get("engagement_events", []),
-    )
-
-    add_trace(context, "build_context", "completed")
-
-    return {"context": context}
-
-
-def lead_intake_node(state: WorkflowState) -> dict:
-    context = state["context"]
-
-    try:
-        intake_result = LeadIntakeAgent.run(context)
-
-        if intake_result.status == "invalid":
-            context.final_recommendation = {
-                "action": "REQUEST_DATA",
-                "priority_score": 0,
-                "triggered_rules": [
-                    "MISSING_MANDATORY_DATA"
-                ],
-                "reasons": intake_result.errors,
-            }
-
-            add_trace(context, "lead_intake", "completed")
-
-            return {
-                "context": context,
-                "intake_valid": False,
-                "execution_failed": False,
-            }
-
-        add_trace(context, "lead_intake", "completed")
-
-        return {
-            "context": context,
-            "intake_valid": True,
-            "execution_failed": False,
-        }
-
-    except Exception as exc:
-        context.errors.append(str(exc))
-        add_trace(context, "lead_intake", "failed")
-
-        return {
-            "context": context,
-            "intake_valid": False,
-            "execution_failed": True,
-        }
-
-
-def route_after_intake(state: WorkflowState) -> str:
-    context = state["context"]
-
-    if state.get("execution_failed", False):
-        route = "workflow_error"
-        condition = "INTAKE_EXECUTION_FAILED"
-    elif not state.get("intake_valid", False):
-        route = "request_data"
-        condition = "MISSING_MANDATORY_DATA"
-    else:
-        route = "recency"
-        condition = "INTAKE_VALID"
-
-    context.execution_trace.append({
-        "node": "intake_router",
-        "status": "selected",
-        "route": route,
-        "condition": condition,
-    })
-
-    return route
-
-
-def run_agent_node(
-    state: WorkflowState,
-    node_name: str,
-    agent,
-) -> dict:
-    context = state["context"]
-
-    if not state.get("intake_valid", False):
-        add_trace(context, node_name, "skipped")
-        return {"context": context}
-
-    if state.get("execution_failed", False):
-        add_trace(context, node_name, "skipped")
-        return {"context": context}
-
-    try:
-        agent.run(context)
-        add_trace(context, node_name, "completed")
-
-        return {"context": context}
-
-    except Exception as exc:
-        context.errors.append(str(exc))
-        add_trace(context, node_name, "failed")
-
-        return {
-            "context": context,
-            "execution_failed": True,
-        }
-
-
-def recency_node(state: WorkflowState) -> dict:
-    return run_agent_node(
-        state,
-        "recency",
-        RecencyAgent,
-    )
-
-
-def engagement_node(state: WorkflowState) -> dict:
-    return run_agent_node(
-        state,
-        "engagement",
-        EngagementAgent,
-    )
-
-
-def fit_sla_node(state: WorkflowState) -> dict:
-    return run_agent_node(
-        state,
-        "fit_sla",
-        FitSLAAgent,
-    )
-
-
-def priority_decision_node(state: WorkflowState) -> dict:
-    return run_agent_node(
-        state,
-        "priority_decision",
-        LeadPriorityAgent,
-    )
-
-
-def route_after_priority(state: WorkflowState) -> str:
-    context = state["context"]
-
-    if state.get("execution_failed", False):
-        route = "workflow_error"
-        condition = "AGENT_EXECUTION_FAILED"
-    else:
-        recommendation = context.final_recommendation or {}
-        triggered_rules = recommendation.get(
-            "triggered_rules", []
-        )
-
-        if "OVERDUE_FOLLOW_UP" in triggered_rules:
-            route = "overdue_follow_up"
-            condition = "OVERDUE_FOLLOW_UP"
-        elif "HIGH_PRIORITY_SCORE" in triggered_rules:
-            route = "high_priority"
-            condition = "HIGH_PRIORITY_SCORE"
-        elif "MODERATE_PRIORITY_SCORE" in triggered_rules:
-            route = "follow_up_soon"
-            condition = "MODERATE_PRIORITY_SCORE"
-        elif "LOW_PRIORITY_SCORE" in triggered_rules:
-            route = "nurture"
-            condition = "LOW_PRIORITY_SCORE"
-        else:
-            route = "workflow_error"
-            condition = "PRIORITY_ROUTE_NOT_IDENTIFIED"
-
-    context.execution_trace.append({
-        "node": "priority_router",
-        "status": "selected",
-        "route": route,
-        "condition": condition,
-    })
-
-    return route
-
-
-def route_node(
-    state: WorkflowState,
-    node_name: str,
-) -> dict:
-    context = state["context"]
-    add_trace(context, node_name, "completed")
-    return {"context": context}
-
-
-def request_data_node(state: WorkflowState) -> dict:
-    return route_node(state, "request_data")
-
-
-def overdue_follow_up_node(state: WorkflowState) -> dict:
-    return route_node(state, "overdue_follow_up")
-
-
-def high_priority_node(state: WorkflowState) -> dict:
-    return route_node(state, "high_priority")
-
-
-def follow_up_soon_node(state: WorkflowState) -> dict:
-    return route_node(state, "follow_up_soon")
-
-
-def nurture_node(state: WorkflowState) -> dict:
-    return route_node(state, "nurture")
-
-
-def workflow_error_node(state: WorkflowState) -> dict:
-    state["context"].workflow_status = "failed"
-    return route_node(state, "workflow_error")
-
-
-def build_explanation_node(state: WorkflowState) -> dict:
-    context = state["context"]
-
-    ExplanationService.build(context)
-    add_trace(context, "build_explanation", "completed")
-
-    return {"context": context}
-
-def gemini_explanation_node(state: WorkflowState) -> dict:
-    context = state["context"]
-
-    if not state.get("enable_gemini_explanation", True):
-        context.execution_trace.append({
-            "node": "gemini_explanation",
-            "status": "skipped",
-            "provider": None,
-            "model": None,
-            "reason": "disabled_for_deterministic_evaluation",
-        })
-
-        return {"context": context}
-
-    result = GeminiExplainer.enhance(context)
-
-    context.explanation["summary"] = result["summary"]
-
-    context.execution_trace.append({
-        "node": "gemini_explanation",
-        "status": result["status"],
-        "provider": result["provider"],
-        "model": result["model"],
-        "reason": result["reason"],
-    })
-
-    return {"context": context}
-
-def explanation_audit_node(state: WorkflowState) -> dict:
-    context = state["context"]
-
-    add_trace(context, "explanation_audit", "completed")
-
-    if state.get("record_demo_audit", True):
-        AuditService.record(context)
-
-    return {"context": context}
-
-def build_workflow_graph():
-    graph = StateGraph(WorkflowState)
-
-    graph.add_node("build_context", build_context_node)
-    graph.add_node("lead_intake", lead_intake_node)
-
-    graph.add_node("recency", recency_node)
-    graph.add_node("engagement", engagement_node)
-    graph.add_node("fit_sla", fit_sla_node)
-    graph.add_node("priority_decision", priority_decision_node)
-
-    graph.add_node("request_data", request_data_node)
-    graph.add_node("overdue_follow_up", overdue_follow_up_node)
-    graph.add_node("high_priority", high_priority_node)
-    graph.add_node("follow_up_soon", follow_up_soon_node)
-    graph.add_node("nurture", nurture_node)
-    graph.add_node("workflow_error", workflow_error_node)
-
-    graph.add_node("build_explanation", build_explanation_node)
-    graph.add_node("gemini_explanation", gemini_explanation_node)
-    graph.add_node("explanation_audit", explanation_audit_node)
-
-    graph.add_edge(START, "build_context")
-    graph.add_edge("build_context", "lead_intake")
-
-    graph.add_conditional_edges(
-        "lead_intake",
-        route_after_intake,
-        {
-            "recency": "recency",
-            "request_data": "request_data",
-            "workflow_error": "workflow_error",
-        },
-    )
-
-    graph.add_edge("recency", "engagement")
-    graph.add_edge("engagement", "fit_sla")
-    graph.add_edge("fit_sla", "priority_decision")
-
-    graph.add_conditional_edges(
-        "priority_decision",
-        route_after_priority,
-        {
-            "overdue_follow_up": "overdue_follow_up",
-            "high_priority": "high_priority",
-            "follow_up_soon": "follow_up_soon",
-            "nurture": "nurture",
-            "workflow_error": "workflow_error",
-        },
-    )
-
-    graph.add_edge("request_data", "build_explanation")
-    graph.add_edge("overdue_follow_up", "build_explanation")
-    graph.add_edge("high_priority", "build_explanation")
-    graph.add_edge("follow_up_soon", "build_explanation")
-    graph.add_edge("nurture", "build_explanation")
-    graph.add_edge("workflow_error", "build_explanation")
-
-    graph.add_edge("build_explanation", "gemini_explanation")
-    graph.add_edge("gemini_explanation", "explanation_audit")
-
-    graph.add_edge("explanation_audit", END)
-
-    return graph.compile()
 </file>
 
 <file path="frontend/src/App.css">
@@ -14173,6 +13756,423 @@ server {
         try_files $uri $uri/ /index.html;
     }
 }
+</file>
+
+<file path="docker-compose.yml">
+services:
+  db:
+    image: postgres:16
+    container_name: aa007-postgres
+    env_file:
+      - ./backend/.env
+    ports:
+      - "5433:5432"
+    volumes:
+      - aa007-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: aa007-backend
+    env_file:
+      - ./backend/.env
+    expose:
+      - "8002"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/assistant/health', timeout=5)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: aa007-frontend
+    environment:
+      BACKEND_URL: http://backend:8002
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  aa007-postgres-data:
+</file>
+
+<file path="backend/app/services/workflow_graph.py">
+from langgraph.graph import END, START, StateGraph
+
+from app.models.workflow import WorkflowContext
+from app.services.workflow_state import WorkflowState
+
+from app.services.context_builder import ContextBuilder
+from app.services.explanation_service import ExplanationService
+from app.services.gemini_explainer import GeminiExplainer
+from app.services.audit_service import AuditService
+
+from app.agents.lead_intake_agent import LeadIntakeAgent
+from app.agents.recency_agent import RecencyAgent
+from app.agents.engagement_agent import EngagementAgent
+from app.agents.fit_sla_agent import FitSLAAgent
+from app.agents.lead_priority_agent import LeadPriorityAgent
+
+
+def add_trace(
+    context: WorkflowContext,
+    node: str,
+    status: str,
+) -> None:
+    context.execution_trace.append({
+        "node": node,
+        "status": status,
+    })
+
+
+def build_context_node(state: WorkflowState) -> dict:
+    context = ContextBuilder.build(
+        state["lead_record"],
+        state.get("engagement_events", []),
+    )
+
+    add_trace(context, "build_context", "completed")
+
+    return {"context": context}
+
+
+def lead_intake_node(state: WorkflowState) -> dict:
+    context = state["context"]
+
+    try:
+        intake_result = LeadIntakeAgent.run(context)
+
+        if intake_result.status == "invalid":
+            context.final_recommendation = {
+                "action": "REQUEST_DATA",
+                "priority_score": 0,
+                "triggered_rules": [
+                    "MISSING_MANDATORY_DATA"
+                ],
+                "reasons": intake_result.errors,
+            }
+
+            add_trace(context, "lead_intake", "completed")
+
+            return {
+                "context": context,
+                "intake_valid": False,
+                "execution_failed": False,
+            }
+
+        add_trace(context, "lead_intake", "completed")
+
+        return {
+            "context": context,
+            "intake_valid": True,
+            "execution_failed": False,
+        }
+
+    except Exception as exc:
+        context.errors.append(str(exc))
+        add_trace(context, "lead_intake", "failed")
+
+        return {
+            "context": context,
+            "intake_valid": False,
+            "execution_failed": True,
+        }
+
+
+def route_after_intake(state: WorkflowState) -> str:
+    context = state["context"]
+
+    if state.get("execution_failed", False):
+        route = "workflow_error"
+        condition = "INTAKE_EXECUTION_FAILED"
+    elif not state.get("intake_valid", False):
+        route = "request_data"
+        condition = "MISSING_MANDATORY_DATA"
+    else:
+        route = "recency"
+        condition = "INTAKE_VALID"
+
+    context.execution_trace.append({
+        "node": "intake_router",
+        "status": "selected",
+        "route": route,
+        "condition": condition,
+    })
+
+    return route
+
+
+def run_agent_node(
+    state: WorkflowState,
+    node_name: str,
+    agent,
+) -> dict:
+    context = state["context"]
+
+    if not state.get("intake_valid", False):
+        add_trace(context, node_name, "skipped")
+        return {"context": context}
+
+    if state.get("execution_failed", False):
+        add_trace(context, node_name, "skipped")
+        return {"context": context}
+
+    try:
+        agent.run(context)
+        add_trace(context, node_name, "completed")
+
+        return {"context": context}
+
+    except Exception as exc:
+        context.errors.append(str(exc))
+        add_trace(context, node_name, "failed")
+
+        return {
+            "context": context,
+            "execution_failed": True,
+        }
+
+
+def recency_node(state: WorkflowState) -> dict:
+    return run_agent_node(
+        state,
+        "recency",
+        RecencyAgent,
+    )
+
+
+def engagement_node(state: WorkflowState) -> dict:
+    return run_agent_node(
+        state,
+        "engagement",
+        EngagementAgent,
+    )
+
+
+def fit_sla_node(state: WorkflowState) -> dict:
+    return run_agent_node(
+        state,
+        "fit_sla",
+        FitSLAAgent,
+    )
+
+
+def priority_decision_node(state: WorkflowState) -> dict:
+    return run_agent_node(
+        state,
+        "priority_decision",
+        LeadPriorityAgent,
+    )
+
+
+def route_after_priority(state: WorkflowState) -> str:
+    context = state["context"]
+
+    if state.get("execution_failed", False):
+        route = "workflow_error"
+        condition = "AGENT_EXECUTION_FAILED"
+    else:
+        recommendation = context.final_recommendation or {}
+        triggered_rules = recommendation.get(
+            "triggered_rules", []
+        )
+
+        if "OVERDUE_FOLLOW_UP" in triggered_rules:
+            route = "overdue_follow_up"
+            condition = "OVERDUE_FOLLOW_UP"
+        elif "HIGH_PRIORITY_SCORE" in triggered_rules:
+            route = "high_priority"
+            condition = "HIGH_PRIORITY_SCORE"
+        elif "MODERATE_PRIORITY_SCORE" in triggered_rules:
+            route = "follow_up_soon"
+            condition = "MODERATE_PRIORITY_SCORE"
+        elif "LOW_PRIORITY_SCORE" in triggered_rules:
+            route = "nurture"
+            condition = "LOW_PRIORITY_SCORE"
+        else:
+            route = "workflow_error"
+            condition = "PRIORITY_ROUTE_NOT_IDENTIFIED"
+
+    context.execution_trace.append({
+        "node": "priority_router",
+        "status": "selected",
+        "route": route,
+        "condition": condition,
+    })
+
+    return route
+
+
+def route_node(
+    state: WorkflowState,
+    node_name: str,
+) -> dict:
+    context = state["context"]
+    add_trace(context, node_name, "completed")
+    return {"context": context}
+
+
+def request_data_node(state: WorkflowState) -> dict:
+    return route_node(state, "request_data")
+
+
+def overdue_follow_up_node(state: WorkflowState) -> dict:
+    return route_node(state, "overdue_follow_up")
+
+
+def high_priority_node(state: WorkflowState) -> dict:
+    return route_node(state, "high_priority")
+
+
+def follow_up_soon_node(state: WorkflowState) -> dict:
+    return route_node(state, "follow_up_soon")
+
+
+def nurture_node(state: WorkflowState) -> dict:
+    return route_node(state, "nurture")
+
+
+def workflow_error_node(state: WorkflowState) -> dict:
+    state["context"].workflow_status = "failed"
+    return route_node(state, "workflow_error")
+
+
+def build_explanation_node(state: WorkflowState) -> dict:
+    context = state["context"]
+
+    ExplanationService.build(context)
+    add_trace(context, "build_explanation", "completed")
+
+    return {"context": context}
+
+def gemini_explanation_node(state: WorkflowState) -> dict:
+    context = state["context"]
+
+    if not state.get("enable_gemini_explanation", True):
+        context.execution_trace.append({
+            "node": "gemini_explanation",
+            "status": "skipped",
+            "provider": None,
+            "model": None,
+            "reason": "disabled_for_deterministic_evaluation",
+        })
+
+        return {"context": context}
+
+    result = GeminiExplainer.enhance(context)
+
+    context.explanation["summary"] = result["summary"]
+
+    context.execution_trace.append({
+        "node": "gemini_explanation",
+        "status": result["status"],
+        "provider": result["provider"],
+        "model": result["model"],
+        "reason": result["reason"],
+    })
+
+    return {"context": context}
+
+def explanation_audit_node(state: WorkflowState) -> dict:
+    context = state["context"]
+
+    add_trace(context, "explanation_audit", "completed")
+
+    if state.get("record_demo_audit", True):
+        AuditService.record(context)
+
+    return {"context": context}
+
+def build_workflow_graph():
+    graph = StateGraph(WorkflowState)
+
+    graph.add_node("build_context", build_context_node)
+    graph.add_node("lead_intake", lead_intake_node)
+
+    graph.add_node("recency", recency_node)
+    graph.add_node("engagement", engagement_node)
+    graph.add_node("fit_sla", fit_sla_node)
+    graph.add_node("priority_decision", priority_decision_node)
+
+    graph.add_node("request_data", request_data_node)
+    graph.add_node("overdue_follow_up", overdue_follow_up_node)
+    graph.add_node("high_priority", high_priority_node)
+    graph.add_node("follow_up_soon", follow_up_soon_node)
+    graph.add_node("nurture", nurture_node)
+    graph.add_node("workflow_error", workflow_error_node)
+
+    graph.add_node("build_explanation", build_explanation_node)
+    graph.add_node("gemini_explanation", gemini_explanation_node)
+    graph.add_node("explanation_audit", explanation_audit_node)
+
+    graph.add_edge(START, "build_context")
+    graph.add_edge("build_context", "lead_intake")
+
+    graph.add_conditional_edges(
+        "lead_intake",
+        route_after_intake,
+        {
+            "recency": "recency",
+            "request_data": "request_data",
+            "workflow_error": "workflow_error",
+        },
+    )
+
+    graph.add_edge("recency", "engagement")
+    graph.add_edge("engagement", "fit_sla")
+    graph.add_edge("fit_sla", "priority_decision")
+
+    graph.add_conditional_edges(
+        "priority_decision",
+        route_after_priority,
+        {
+            "overdue_follow_up": "overdue_follow_up",
+            "high_priority": "high_priority",
+            "follow_up_soon": "follow_up_soon",
+            "nurture": "nurture",
+            "workflow_error": "workflow_error",
+        },
+    )
+
+    graph.add_edge("request_data", "build_explanation")
+    graph.add_edge("overdue_follow_up", "build_explanation")
+    graph.add_edge("high_priority", "build_explanation")
+    graph.add_edge("follow_up_soon", "build_explanation")
+    graph.add_edge("nurture", "build_explanation")
+    graph.add_edge("workflow_error", "build_explanation")
+
+    graph.add_edge("build_explanation", "gemini_explanation")
+    graph.add_edge("gemini_explanation", "explanation_audit")
+
+    graph.add_edge("explanation_audit", END)
+
+    return graph.compile()
 </file>
 
 <file path="backend/tests/test_workflow.py">
