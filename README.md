@@ -4,7 +4,7 @@
 **Product:** APEX — Lead Intelligence Platform  
 **Domain:** Sales Operations
 **Version:** 1.0.0
-**Phase:** 3 — Final Demo & Portfolio Package
+**Phase:** P01 — Durable Data, Scope and Audit
 
 ## 1. Overview
 

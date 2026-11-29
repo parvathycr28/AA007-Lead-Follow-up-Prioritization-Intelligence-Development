@@ -37,6 +37,8 @@ class WorkflowContext(BaseModel):
     explanation: Optional[Dict[str, Any]] = None
     audit_reference: Optional[str] = None
 
+    workflow_status: str = "completed"
+
     errors: List[str] = Field(default_factory=list)
     execution_trace: List[Dict[str, str]] = Field(
         default_factory=list

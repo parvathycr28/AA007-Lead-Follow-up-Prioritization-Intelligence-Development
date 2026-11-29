@@ -6,3 +6,7 @@ httpx
 langgraph==1.2.20
 google-genai
 python-dotenv
+# P01: durable PostgreSQL persistence and schema migrations
+SQLAlchemy>=2.0,<3.0
+alembic>=1.13,<2.0
+psycopg[binary]>=3.2,<4.0

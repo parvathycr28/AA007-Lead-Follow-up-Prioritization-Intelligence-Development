@@ -1,12 +1,28 @@
+
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.routes.leads import router as leads_router
+from app.api.routes.v1.leads import router as p01_leads_router
+from app.api.routes.v1.obligations import router as p01_obligations_router
+from app.db.session import dispose_engine
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage application resources during startup and shutdown."""
+    try:
+        yield
+    finally:
+        dispose_engine()
 
 
 app = FastAPI(
     title="AA007 - Lead Follow-up Prioritization Intelligence",
     description="Deterministic Agentic AI MVP for prioritizing sales lead follow-ups.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 
@@ -20,3 +36,5 @@ def health_check():
 
 
 app.include_router(leads_router)
+app.include_router(p01_leads_router)
+app.include_router(p01_obligations_router)

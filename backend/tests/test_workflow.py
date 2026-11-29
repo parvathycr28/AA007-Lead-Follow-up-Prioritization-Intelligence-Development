@@ -1,3 +1,4 @@
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -303,3 +304,156 @@ def test_high_priority_score_uses_high_priority_route():
     assert gemini_trace["status"] == "fallback"
     assert gemini_trace["provider"] == "gemini"
     assert gemini_trace["reason"] == "test_fallback"
+
+def test_missing_contact_is_not_a_workflow_failure():
+    lead = LeadRecord(
+        lead_id="LEAD-STATUS-INVALID",
+        source="Website",
+        created_at="2026-11-08T10:00:00Z",
+        stage="New",
+        contact_available=False,
+    )
+
+    context = WorkflowService.execute(
+        lead,
+        record_demo_audit=False,
+    )
+
+    assert context.workflow_status == "completed"
+    assert context.final_recommendation["action"] == "REQUEST_DATA"
+    assert context.audit_reference is None
+
+
+def test_agent_exception_marks_workflow_as_failed(monkeypatch):
+    from app.agents.recency_agent import RecencyAgent
+
+    def raise_agent_error(context):
+        raise RuntimeError("Simulated agent failure")
+
+    monkeypatch.setattr(
+        RecencyAgent,
+        "run",
+        staticmethod(raise_agent_error),
+    )
+
+    scenario = get_seed_scenarios()["hot"]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+        record_demo_audit=False,
+    )
+
+    assert context.workflow_status == "failed"
+    assert "Simulated agent failure" in context.errors
+    assert context.final_recommendation is None
+    assert any(
+        item["node"] == "workflow_error"
+        for item in context.execution_trace
+    )
+    assert context.audit_reference is None
+
+
+def test_recency_agent_uses_workflow_started_at_as_fixed_as_of():
+    from datetime import datetime, timezone, timedelta
+
+    from app.agents.recency_agent import RecencyAgent
+    from app.models.workflow import WorkflowContext
+
+    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+
+    lead = LeadRecord(
+        lead_id="LEAD-AS-OF-TEST",
+        source="Website",
+        created_at=as_of - timedelta(days=20),
+        last_contact_at=as_of - timedelta(days=8),
+        stage="Qualified",
+    )
+
+    context = WorkflowContext(
+        lead_record=lead,
+        started_at=as_of,
+    )
+
+    result = RecencyAgent.run(context)
+
+    assert result.days_since_last_contact == 8
+    assert result.score == 20
+    assert context.recency_score == 20
+
+
+@pytest.mark.parametrize(
+    "due_offset, expected_flag",
+    [
+        (timedelta(0), False),
+        (timedelta(microseconds=-1), True),
+    ],
+)
+def test_follow_up_due_boundary_uses_workflow_started_at(
+    due_offset,
+    expected_flag,
+):
+    from datetime import datetime, timezone, timedelta
+
+    from app.agents.fit_sla_agent import FitSLAAgent
+    from app.models.workflow import WorkflowContext
+
+    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+
+    lead = LeadRecord(
+        lead_id="LEAD-DUE-BOUNDARY",
+        source="Website",
+        created_at=as_of - timedelta(days=1),
+        stage="Qualified",
+        pending_follow_up=True,
+        follow_up_due_at=as_of + due_offset,
+    )
+
+    context = WorkflowContext(
+        lead_record=lead,
+        started_at=as_of,
+    )
+
+    result = FitSLAAgent.run(context)
+
+    assert ("FOLLOW_UP_OVERDUE" in result.sla_flags) is expected_flag
+def test_deterministic_workflow_skips_gemini(monkeypatch):
+    from app.data.seed_leads import get_seed_scenarios
+
+    def fail_if_called(context):
+        raise AssertionError(
+            "Gemini must not be called during deterministic evaluation."
+        )
+
+    monkeypatch.setattr(
+        GeminiExplainer,
+        "enhance",
+        staticmethod(fail_if_called),
+    )
+
+    scenario = get_seed_scenarios()["hot"]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+        record_demo_audit=False,
+        enable_gemini_explanation=False,
+    )
+
+    assert context.workflow_status == "completed"
+    assert context.final_recommendation is not None
+    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+
+    gemini_trace = [
+        item
+        for item in context.execution_trace
+        if item["node"] == "gemini_explanation"
+    ]
+
+    assert len(gemini_trace) == 1
+    assert gemini_trace[0]["status"] == "skipped"
+    assert (
+        gemini_trace[0]["reason"]
+        == "disabled_for_deterministic_evaluation"
+    )
+    assert context.audit_reference is None
