@@ -1,4 +1,3 @@
-
 from typing import List, TypedDict
 
 from app.models.lead import EngagementEvent, LeadRecord
@@ -17,3 +16,6 @@ class WorkflowState(TypedDict, total=False):
 
     intake_valid: bool
     execution_failed: bool
+
+    record_demo_audit: bool
+    enable_gemini_explanation: bool

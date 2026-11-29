@@ -1,5 +1,4 @@
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import timezone
 
 from app.models.agent_outputs import RecencyOutput
 from app.models.workflow import WorkflowContext
@@ -18,7 +17,7 @@ class RecencyAgent:
                 reason="No previous contact date is available.",
             )
         else:
-            now = datetime.now(timezone.utc)
+            now = context.started_at
 
             if last_contact.tzinfo is None:
                 last_contact = last_contact.replace(

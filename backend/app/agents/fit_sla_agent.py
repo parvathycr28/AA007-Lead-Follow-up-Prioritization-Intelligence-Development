@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import timezone
 
 from app.models.agent_outputs import FitSLAOutput
 from app.models.workflow import WorkflowContext
@@ -27,9 +27,11 @@ class FitSLAAgent:
                 due_at = lead.follow_up_due_at
 
                 if due_at.tzinfo is None:
-                    due_at = due_at.replace(tzinfo=timezone.utc)
+                    due_at = due_at.replace(
+                        tzinfo=timezone.utc
+                    )
 
-                now = datetime.now(timezone.utc)
+                now = context.started_at
 
                 if due_at < now:
                     sla_flags.append("FOLLOW_UP_OVERDUE")

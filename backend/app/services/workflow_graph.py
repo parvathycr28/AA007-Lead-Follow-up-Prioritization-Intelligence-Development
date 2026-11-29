@@ -235,6 +235,7 @@ def nurture_node(state: WorkflowState) -> dict:
 
 
 def workflow_error_node(state: WorkflowState) -> dict:
+    state["context"].workflow_status = "failed"
     return route_node(state, "workflow_error")
 
 
@@ -246,9 +247,19 @@ def build_explanation_node(state: WorkflowState) -> dict:
 
     return {"context": context}
 
-
 def gemini_explanation_node(state: WorkflowState) -> dict:
     context = state["context"]
+
+    if not state.get("enable_gemini_explanation", True):
+        context.execution_trace.append({
+            "node": "gemini_explanation",
+            "status": "skipped",
+            "provider": None,
+            "model": None,
+            "reason": "disabled_for_deterministic_evaluation",
+        })
+
+        return {"context": context}
 
     result = GeminiExplainer.enhance(context)
 
@@ -268,7 +279,9 @@ def explanation_audit_node(state: WorkflowState) -> dict:
     context = state["context"]
 
     add_trace(context, "explanation_audit", "completed")
-    AuditService.record(context)
+
+    if state.get("record_demo_audit", True):
+        AuditService.record(context)
 
     return {"context": context}
 
