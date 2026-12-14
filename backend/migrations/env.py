@@ -5,9 +5,11 @@ from pathlib import Path
 
 from alembic import context
 from sqlalchemy import create_engine, pool
+from dotenv import load_dotenv
 
 # Make the backend package importable when Alembic is run from the repo root.
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env")
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.db.base import Base

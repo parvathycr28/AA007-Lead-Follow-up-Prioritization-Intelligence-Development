@@ -1,0 +1,4 @@
+source,external_record_id,source_revision,lead_id,contact_name,contact_email,stage,declared_need,last_contact_at,contact_available,pending_follow_up,follow_up_due_at
+csv,P02-CSV-A,1,P02-CSV-A,Alice Morgan,alice.morgan@example.com,new,Interested in a product demo,,,,
+csv,P02-CSV-B,1,P02-CSV-B,Ben Carter,ben.carter@example.com,qualified,Requested pricing information,,,,
+csv,P02-CSV-C,1,P02-CSV-C,Casey Taylor,,new,Needs more information,,,,
