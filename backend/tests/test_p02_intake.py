@@ -1,0 +1,773 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db.models.identity import AppUser
+from app.db.models.tenancy import Organization, Team
+from app.db.models.intake import IntakeBatch, IntakeRow
+from app.db.session import get_db
+from app.main import app
+from app.security.authentication import hash_access_token
+
+
+def create_org_team(db):
+    organization = Organization(
+        name="P02 Intake Test Organization",
+        slug="p02-intake-test-org",
+    )
+    db.add(organization)
+    db.flush()
+
+    team = Team(
+        organization_id=organization.id,
+        name="P02 Intake Test Team",
+    )
+    db.add(team)
+    db.flush()
+
+    return organization, team
+
+
+def create_user(db, organization, team):
+    token = "p02-intake-test-token"
+    user = AppUser(
+        organization_id=organization.id,
+        team_id=team.id,
+        username="p02-intake-test-user",
+        role="rep",
+        token_hash=hash_access_token(token),
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+    return token
+
+
+@pytest.fixture
+def p02_client(p01_db_session):
+    def override_get_db():
+        yield p01_db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    with TestClient(app) as client:
+        yield client
+
+    app.dependency_overrides.clear()
+
+
+def valid_values(lead_id="P02-LEAD-001"):
+    return {
+        "lead_id": lead_id,
+        "contact_name": "Test Contact",
+        "contact_email": "contact@example.com",
+        "source": "website",
+        "stage": "new",
+    }
+
+
+def batch_payload():
+    return {
+        "intake_type": "csv",
+        "idempotency_key": "p02-batch-replay-001",
+        "source": "website-import",
+        "filename": "leads.csv",
+        "rows": [
+            {
+                "source": "website",
+                "external_record_id": "EXT-001",
+                "source_revision": "1",
+                "values": valid_values(),
+            },
+            {
+                "source": "website",
+                "external_record_id": "EXT-002",
+                "source_revision": "1",
+                "values": valid_values("P02-LEAD-002"),
+            },
+            {
+                "source": "website",
+                "external_record_id": "EXT-003",
+                "source_revision": "1",
+                "values": {
+                    "lead_id": "P02-LEAD-003",
+                    "contact_name": "",
+                    "source": "website",
+                },
+            },
+        ],
+    }
+
+
+def test_p02_intake_requires_authentication(p02_client):
+    response = p02_client.post(
+        "/api/v1/intake-batches",
+        json=batch_payload(),
+    )
+    assert response.status_code == 401
+
+
+def test_p02_stages_valid_and_invalid_rows(p02_client, p01_db_session):
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+
+    response = p02_client.post(
+        "/api/v1/intake-batches",
+        headers={"Authorization": f"Bearer {token}"},
+        json=batch_payload(),
+    )
+
+    assert response.status_code == 201, response.text
+
+    result = response.json()
+    assert result["row_count"] == 3
+    assert result["replayed"] is False
+    assert [row["status"] for row in result["rows"]] == [
+        "staged",
+        "staged",
+        "invalid",
+    ]
+    assert result["rows"][2]["validation_errors"]
+
+
+def test_p02_exact_batch_replay_does_not_duplicate_rows(
+    p02_client,
+    p01_db_session,
+):
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = batch_payload()
+
+    first = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=payload,
+    )
+    assert first.status_code == 201, first.text
+
+    second = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=payload,
+    )
+    assert second.status_code == 201, second.text
+
+    assert second.json()["replayed"] is True
+    assert second.json()["batch_id"] == first.json()["batch_id"]
+    assert len(second.json()["rows"]) == 3
+
+    assert p01_db_session.query(IntakeBatch).count() == 1
+    assert p01_db_session.query(IntakeRow).count() == 3
+
+
+def test_p02_changed_payload_with_same_key_returns_conflict(
+    p02_client,
+    p01_db_session,
+):
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = batch_payload()
+
+    first = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=payload,
+    )
+    assert first.status_code == 201, first.text
+
+    changed = batch_payload()
+    changed["rows"][0]["values"]["contact_name"] = "Changed Contact"
+
+    second = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=changed,
+    )
+
+    assert second.status_code == 409
+def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select, func
+    from app.db.models import (
+        AuditEvent,
+        IntakeBatch,
+        IntakeRow,
+        ScopedLead,
+        SourceObservation,
+        WorkflowJob,
+    )
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    batch_response = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json={
+            "intake_type": "manual",
+            "idempotency_key": "process-valid-batch-001",
+            "source": "manual",
+            "rows": [
+                {
+                    "source": "manual",
+                    "external_record_id": "external-process-001",
+                    "source_revision": "revision-1",
+                    "values": {
+                        "lead_id": "LEAD-P02-PROCESS-001",
+                        "contact_name": "Test Contact",
+                        "contact_email": "test@example.com",
+                        "source": "manual",
+                        "stage": "Warm",
+                        "declared_need": "Product demonstration",
+                        "contact_available": True,
+                        "pending_follow_up": False,
+                        "engagement_events": [],
+                    },
+                }
+            ],
+        },
+    )
+
+    assert batch_response.status_code == 201, batch_response.text
+    batch_id = batch_response.json()["batch_id"]
+
+    process_response = p02_client.post(
+        f"/api/v1/intake-batches/{batch_id}/process",
+        headers=headers,
+    )
+
+    assert process_response.status_code == 200, process_response.text
+    result = process_response.json()
+    print("PROCESS RESULT:", process_response.status_code, process_response.text)
+    assert result["status"] == "completed"
+    assert result["rows"][0]["status"] == "accepted"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(WorkflowJob)
+    ) == 1
+
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(AuditEvent.action == "lead.created")
+    )
+    assert audit is not None
+    assert audit.correlation_id
+
+    row = p01_db_session.scalar(
+        select(IntakeRow).where(IntakeRow.batch_id == batch_id)
+    )
+    assert row.status == "accepted"
+    assert row.lead_id is not None
+    assert row.source_observation_id is not None
+
+    batch = p01_db_session.get(IntakeBatch, batch_id)
+    assert batch.status == "completed"
+def test_processing_same_batch_twice_does_not_create_duplicates(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select, func
+    from app.db.models import (
+        AuditEvent,
+        ScopedLead,
+        SourceObservation,
+        WorkflowJob,
+    )
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    payload = {
+        "intake_type": "manual",
+        "idempotency_key": "process-replay-batch-001",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "external-replay-001",
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": "LEAD-P02-REPLAY-001",
+                    "contact_name": "Replay Contact",
+                    "contact_email": "replay@example.com",
+                    "source": "manual",
+                    "stage": "Warm",
+                    "contact_available": True,
+                    "pending_follow_up": False,
+                    "engagement_events": [],
+                },
+            }
+        ],
+    }
+
+    staged = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=payload,
+    )
+    assert staged.status_code == 201, staged.text
+    batch_id = staged.json()["batch_id"]
+
+    first = p02_client.post(
+        f"/api/v1/intake-batches/{batch_id}/process",
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+
+    second = p02_client.post(
+        f"/api/v1/intake-batches/{batch_id}/process",
+        headers=headers,
+    )
+    assert second.status_code == 200, second.text
+
+    assert first.json()["status"] == "completed"
+    assert second.json()["status"] == "completed"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(WorkflowJob)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(AuditEvent).where(
+            AuditEvent.action == "lead.created"
+        )
+    ) == 1
+def test_new_source_revision_requires_review_without_overwriting_lead(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select, func
+    from app.db.models import (
+        ScopedLead,
+        SourceObservation,
+        WorkflowJob,
+        IntakeRow,
+    )
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    first_payload = {
+        "intake_type": "manual",
+        "idempotency_key": "revision-batch-001",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "external-revision-001",
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": "LEAD-P02-REVISION-001",
+                    "contact_name": "Original Contact",
+                    "contact_email": "original@example.com",
+                    "source": "manual",
+                    "stage": "Warm",
+                    "declared_need": "Original need",
+                },
+            }
+        ],
+    }
+
+    first_stage = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=first_payload,
+    )
+    assert first_stage.status_code == 201, first_stage.text
+
+    first_batch_id = first_stage.json()["batch_id"]
+
+    first_process = p02_client.post(
+        f"/api/v1/intake-batches/{first_batch_id}/process",
+        headers=headers,
+    )
+    assert first_process.status_code == 200, first_process.text
+    assert first_process.json()["rows"][0]["status"] == "accepted"
+
+    second_payload = {
+        "intake_type": "manual",
+        "idempotency_key": "revision-batch-002",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "external-revision-001",
+                "source_revision": "revision-2",
+                "values": {
+                    "lead_id": "LEAD-P02-REVISION-001",
+                    "contact_name": "Changed Contact",
+                    "contact_email": "changed@example.com",
+                    "source": "manual",
+                    "stage": "Hot",
+                    "declared_need": "Changed need",
+                },
+            }
+        ],
+    }
+
+    second_stage = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=second_payload,
+    )
+    assert second_stage.status_code == 201, second_stage.text
+
+    second_batch_id = second_stage.json()["batch_id"]
+
+    second_process = p02_client.post(
+        f"/api/v1/intake-batches/{second_batch_id}/process",
+        headers=headers,
+    )
+    assert second_process.status_code == 200, second_process.text
+
+    result = second_process.json()
+    assert result["status"] == "needs_review"
+    assert result["rows"][0]["status"] == "needs_review"
+
+    lead = p01_db_session.scalar(select(ScopedLead))
+    assert lead.stage == "Warm"
+    assert lead.declared_need == "Original need"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(WorkflowJob)
+    ) == 1
+
+    review_row = p01_db_session.scalar(
+        select(IntakeRow).where(IntakeRow.batch_id == second_batch_id)
+    )
+    assert review_row.validation_errors[-1]["code"] == "NEW_SOURCE_REVISION_REVIEW"
+def test_invalid_row_correction_creates_linked_row_and_is_idempotent(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select, func
+    from app.db.models import IntakeCorrection, IntakeRow
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    batch_payload = {
+        "intake_type": "manual",
+        "idempotency_key": "correction-test-batch-001",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "correction-external-001",
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": "LEAD-P02-CORRECTION-001",
+                    "contact_name": "Correction Test",
+                    "contact_email": "invalid-email",
+                    "source": "manual",
+                    "stage": "Warm",
+                    "declared_need": "Test correction",
+                },
+            }
+        ],
+    }
+
+    staged = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=batch_payload,
+    )
+    assert staged.status_code == 201, staged.text
+
+    original_row_id = staged.json()["rows"][0]["row_id"]
+    assert staged.json()["rows"][0]["status"] == "invalid"
+
+    original = p01_db_session.get(IntakeRow, original_row_id)
+    assert original is not None
+    original_values = dict(original.requested_values)
+    original_version = original.row_version
+
+    correction_payload = {
+        "idempotency_key": "correction-test-001",
+        "expected_row_version": original_version,
+        "corrected_values": {
+            "lead_id": "LEAD-P02-CORRECTION-001",
+            "contact_name": "Correction Test",
+            "contact_email": "corrected@example.com",
+            "source": "manual",
+            "stage": "Warm",
+            "declared_need": "Test correction",
+        },
+    }
+
+    correction_url = (
+        f"/api/v1/intake-batches/rows/{original_row_id}/corrections"
+    )
+
+    corrected = p02_client.post(
+        correction_url,
+        headers=headers,
+        json=correction_payload,
+    )
+    assert corrected.status_code == 201, corrected.text
+
+    result = corrected.json()
+    assert result["status"] == "staged"
+    assert result["replayed"] is False
+    assert result["original_row_id"] == original_row_id
+    assert result["corrected_row_id"] != original_row_id
+
+    replay = p02_client.post(
+        correction_url,
+        headers=headers,
+        json=correction_payload,
+    )
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["replayed"] is True
+    assert replay.json()["corrected_row_id"] == result["corrected_row_id"]
+
+    p01_db_session.expire_all()
+
+    original_after = p01_db_session.get(IntakeRow, original_row_id)
+    assert original_after.status == "invalid"
+    assert original_after.requested_values == original_values
+    assert original_after.row_version == original_version
+
+    corrected_row = p01_db_session.get(
+        IntakeRow,
+        result["corrected_row_id"],
+    )
+    assert corrected_row.status == "staged"
+    assert corrected_row.requested_values["contact_email"] == "corrected@example.com"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(IntakeRow)
+    ) == 2
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(IntakeCorrection)
+    ) == 1
+def test_corrected_row_can_be_processed_without_changing_original(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select, func
+    from app.db.models import (
+        IntakeRow,
+        IntakeCorrection,
+        ScopedLead,
+        SourceObservation,
+        WorkflowJob,
+        AuditEvent,
+    )
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    batch_payload = {
+        "intake_type": "manual",
+        "idempotency_key": "correction-process-batch-001",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "correction-process-external-001",
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": "LEAD-P02-CORRECTION-PROCESS-001",
+                    "contact_name": "Process Test",
+                    "contact_email": "invalid-email",
+                    "source": "manual",
+                    "stage": "Warm",
+                },
+            }
+        ],
+    }
+
+    staged = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=batch_payload,
+    )
+    assert staged.status_code == 201, staged.text
+
+    batch_id = staged.json()["batch_id"]
+    original_row_id = staged.json()["rows"][0]["row_id"]
+
+    original = p01_db_session.get(IntakeRow, original_row_id)
+    original_values = dict(original.requested_values)
+    original_version = original.row_version
+
+    correction_payload = {
+        "idempotency_key": "correction-process-001",
+        "expected_row_version": original_version,
+        "corrected_values": {
+            "lead_id": "LEAD-P02-CORRECTION-PROCESS-001",
+            "contact_name": "Process Test",
+            "contact_email": "process@example.com",
+            "source": "manual",
+            "stage": "Warm",
+        },
+    }
+
+    correction = p02_client.post(
+        f"/api/v1/intake-batches/rows/{original_row_id}/corrections",
+        headers=headers,
+        json=correction_payload,
+    )
+    assert correction.status_code == 201, correction.text
+
+    corrected_row_id = correction.json()["corrected_row_id"]
+
+    processed = p02_client.post(
+        f"/api/v1/intake-batches/{batch_id}/process",
+        headers=headers,
+    )
+    assert processed.status_code == 200, processed.text
+
+    result_rows = processed.json()["rows"]
+    original_result = next(
+        row for row in result_rows if row["row_id"] == original_row_id
+    )
+    corrected_result = next(
+        row for row in result_rows if row["row_id"] == corrected_row_id
+    )
+
+    assert original_result["status"] == "invalid"
+    assert corrected_result["status"] == "accepted"
+    assert corrected_result["lead_id"] is not None
+
+    p01_db_session.expire_all()
+
+    original_after = p01_db_session.get(IntakeRow, original_row_id)
+    assert original_after.status == "invalid"
+    assert original_after.requested_values == original_values
+    assert original_after.row_version == original_version
+
+    corrected_after = p01_db_session.get(IntakeRow, corrected_row_id)
+    assert corrected_after.status == "accepted"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(IntakeCorrection)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(WorkflowJob)
+    ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(AuditEvent).where(
+            AuditEvent.action == "lead.created"
+        )
+    ) == 1
+def test_review_queue_returns_only_rows_in_users_team(
+    p02_client,
+    p01_db_session,
+):
+    from sqlalchemy import select
+    from app.db.models import IntakeRow
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    payload = {
+        "intake_type": "manual",
+        "idempotency_key": "review-queue-batch-001",
+        "source": "manual",
+        "rows": [
+            {
+                "source": "manual",
+                "external_record_id": "review-queue-external-001",
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": "LEAD-P02-REVIEW-QUEUE-001",
+                    "contact_name": "Review Queue Test",
+                    "contact_email": "invalid-email",
+                    "source": "manual",
+                    "stage": "Warm",
+                },
+            }
+        ],
+    }
+
+    staged = p02_client.post(
+        "/api/v1/intake-batches",
+        headers=headers,
+        json=payload,
+    )
+    assert staged.status_code == 201, staged.text
+
+    batch_id = staged.json()["batch_id"]
+
+    # Processing an existing source identity with a new revision
+    # is already covered by the source-revision conflict test.
+    # Here, mark this invalid row for review to test queue visibility.
+    row_id = staged.json()["rows"][0]["row_id"]
+    row = p01_db_session.get(IntakeRow, row_id)
+    row.status = "needs_review"
+    row.validation_errors = [
+        {
+            "field": "source_identity",
+            "code": "TEST_REVIEW",
+            "message": "Review queue test item.",
+        }
+    ]
+    p01_db_session.commit()
+
+    response = p02_client.get(
+        "/api/v1/intake-batches/review-queue",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    assert result["count"] == 1
+    assert result["rows"][0]["row_id"] == row_id
+    assert result["rows"][0]["batch_id"] == batch_id
+    assert result["rows"][0]["status"] == "needs_review"

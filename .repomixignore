@@ -27,3 +27,10 @@
 
 # Repomix output itself
 repomix-output.xml
+
+# Editor backup files
+**/*.backup
+
+# Exclude all generated Repomix bundles
+repomix-*.xml
+repomix-output.xml

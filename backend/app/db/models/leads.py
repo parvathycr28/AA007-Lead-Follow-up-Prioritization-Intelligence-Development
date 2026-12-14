@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -21,6 +22,13 @@ class ScopedLead(Base):
     __tablename__ = "scoped_leads"
 
     __table_args__ = (
+        Index(
+            "uq_scoped_leads_org_source_record_key",
+            "organization_id",
+            "source_record_key",
+            unique=True,
+            postgresql_where=__import__("sqlalchemy").text("source_record_key IS NOT NULL"),
+        ),
         ForeignKeyConstraint(
             ["team_id", "organization_id"],
             ["teams.id", "teams.organization_id"],

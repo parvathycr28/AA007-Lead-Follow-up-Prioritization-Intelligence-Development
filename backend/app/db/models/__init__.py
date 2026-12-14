@@ -1,6 +1,7 @@
 from app.db.models.actions import ActionEvent
 from app.db.models.audits import AuditEvent
 from app.db.models.identity import AppUser
+from app.db.models.intake import IntakeBatch, IntakeCorrection, IntakeRow
 from app.db.models.jobs import WorkflowJob
 from app.db.models.leads import ScopedLead
 from app.db.models.observations import SourceObservation
@@ -19,4 +20,7 @@ __all__ = [
     "Obligation",
     "WorkflowRun",
     "WorkflowJob",
+    "IntakeBatch",
+    "IntakeRow",
+    "IntakeCorrection",
 ]
