@@ -85,7 +85,6 @@ def claim_job(
     job.last_error = None
 
     job_id = job.id
-
     db.commit()
 
     return job_id
@@ -95,7 +94,7 @@ def build_workflow_inputs(
     lead: ScopedLead,
     payload: dict[str, Any],
 ) -> tuple[LeadRecord, list[EngagementEvent]]:
-    """Reconstruct the original P00 workflow inputs."""
+    """Reconstruct the original workflow inputs."""
 
     lead_record = LeadRecord(
         lead_id=lead.lead_id,
@@ -117,6 +116,120 @@ def build_workflow_inputs(
     return lead_record, engagement_events
 
 
+def resolve_eligibility(
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Read persisted hard-gate results, failing closed when absent."""
+
+    eligibility = payload.get("eligibility")
+
+    if not isinstance(eligibility, dict):
+        return {
+            "eligible": False,
+            "reason_codes": ["ELIGIBILITY_NOT_EVALUATED"],
+        }
+
+    eligible = eligibility.get("eligible")
+    reason_codes = eligibility.get("reason_codes")
+
+    if (
+        not isinstance(eligible, bool)
+        or not isinstance(reason_codes, list)
+        or not all(isinstance(code, str) for code in reason_codes)
+    ):
+        return {
+            "eligible": False,
+            "reason_codes": ["INVALID_ELIGIBILITY_RESULT"],
+        }
+
+    if eligible and reason_codes:
+        return {
+            "eligible": False,
+            "reason_codes": [
+                "INCONSISTENT_ELIGIBILITY_RESULT",
+                *reason_codes,
+            ],
+        }
+
+    return {
+        "eligible": eligible,
+        "reason_codes": reason_codes,
+    }
+
+
+def response_clock_snapshot(
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Read the immutable original response-clock snapshot from the job."""
+
+    obligation_id = payload.get("initial_obligation_id")
+    snapshot = payload.get("initial_response_clock")
+
+    if not obligation_id and snapshot is None:
+        return None
+
+    if not obligation_id or not isinstance(snapshot, dict):
+        raise RuntimeError(
+            "The initial response-clock snapshot is missing or inconsistent."
+        )
+
+    required_fields = (
+        "obligation_id",
+        "kind",
+        "due_at",
+        "calendar_id",
+        "calendar_version",
+        "policy_id",
+        "policy_version",
+    )
+
+    if any(
+        not isinstance(snapshot.get(field), str)
+        or not snapshot[field].strip()
+        for field in required_fields
+    ):
+        raise RuntimeError(
+            "The initial response-clock snapshot is incomplete."
+        )
+
+    try:
+        parsed_obligation_id = UUID(str(obligation_id))
+        snapshot_obligation_id = UUID(snapshot["obligation_id"])
+        due_at = datetime.fromisoformat(
+            snapshot["due_at"].replace("Z", "+00:00")
+        )
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError(
+            "The initial response-clock snapshot contains invalid data."
+        ) from exc
+
+    if parsed_obligation_id != snapshot_obligation_id:
+        raise RuntimeError(
+            "The initial response-clock obligation IDs do not match."
+        )
+
+    if due_at.tzinfo is None or due_at.utcoffset() is None:
+        raise RuntimeError(
+            "The initial response-clock due date must include a timezone."
+        )
+
+    if snapshot["kind"] != "initial":
+        raise RuntimeError(
+            "The initial response-clock has an unsupported obligation kind."
+        )
+
+    # Return the stored values, not values from current policy definitions.
+    return {
+        "obligation_id": snapshot["obligation_id"],
+        "kind": snapshot["kind"],
+        "due_at": snapshot["due_at"],
+        "calendar_id": snapshot["calendar_id"],
+        "calendar_version": snapshot["calendar_version"],
+        "policy_id": snapshot["policy_id"],
+        "policy_version": snapshot["policy_version"],
+    }
+
+
 def safe_input_snapshot(
     lead: ScopedLead,
     payload: dict[str, Any],
@@ -136,6 +249,11 @@ def safe_input_snapshot(
         ),
         "declared_need": lead.declared_need,
         "contact_available": lead.contact_available,
+        "synthetic_outreach_status": payload.get(
+            "synthetic_outreach_status"
+        ),
+        "eligibility": resolve_eligibility(payload),
+        "initial_response_clock": response_clock_snapshot(payload),
         "pending_follow_up": lead.pending_follow_up,
         "follow_up_due_at": (
             lead.follow_up_due_at.isoformat()
@@ -178,7 +296,6 @@ def persist_job_result(
     if lead is None:
         raise RuntimeError("The scoped lead for this job was not found.")
 
-    # Recover the initiating user from the durable lead.created audit.
     creation_audit = db.scalar(
         select(AuditEvent).where(
             AuditEvent.organization_id == job.organization_id,
@@ -228,6 +345,23 @@ def persist_job_result(
     if not isinstance(reason_codes, list):
         raise RuntimeError("Workflow returned invalid reason codes.")
 
+    eligibility = resolve_eligibility(job.payload)
+    clock_snapshot = response_clock_snapshot(job.payload)
+
+    input_snapshot = safe_input_snapshot(lead, job.payload)
+
+    decision_snapshot = {
+        "workflow_id": context.workflow_id,
+        "recommendation": recommendation,
+        "eligibility": eligibility,
+        "initial_response_clock": clock_snapshot,
+        "explanation": context.explanation or {},
+        "agent_sequence": list(context.agent_outputs.keys()),
+        "agent_outputs": context.agent_outputs,
+        "execution_trace": context.execution_trace,
+        "workflow_status": context.workflow_status,
+    }
+
     run = WorkflowRun(
         organization_id=job.organization_id,
         team_id=job.team_id,
@@ -235,20 +369,12 @@ def persist_job_result(
         as_of=context.started_at,
         engine_version=ENGINE_VERSION,
         policy_version=POLICY_VERSION,
-        eligible=action != "REQUEST_DATA",
+        eligible=eligibility["eligible"],
         recommendation=action,
         score=score,
         reason_codes=reason_codes,
-        input_snapshot=safe_input_snapshot(lead, job.payload),
-        decision_snapshot={
-            "workflow_id": context.workflow_id,
-            "recommendation": recommendation,
-            "explanation": context.explanation or {},
-            "agent_sequence": list(context.agent_outputs.keys()),
-            "agent_outputs": context.agent_outputs,
-            "execution_trace": context.execution_trace,
-            "workflow_status": context.workflow_status,
-        },
+        input_snapshot=input_snapshot,
+        decision_snapshot=decision_snapshot,
     )
 
     db.add(run)
@@ -264,7 +390,8 @@ def persist_job_result(
         after_snapshot={
             "recommendation": action,
             "score": float(score),
-            "eligible": action != "REQUEST_DATA",
+            "eligible": eligibility["eligible"],
+            "eligibility_reason_codes": eligibility["reason_codes"],
             "reason_codes": reason_codes,
             "run_id": str(run.id),
         },
@@ -274,7 +401,9 @@ def persist_job_result(
             "worker_id": worker_id,
             "initiating_user_id": str(creation_audit.actor_id),
             "engine_version": ENGINE_VERSION,
-            "policy_version": POLICY_VERSION,
+            "scoring_policy_version": POLICY_VERSION,
+            "eligibility": eligibility,
+            "initial_response_clock": clock_snapshot,
             "agent_sequence": list(context.agent_outputs.keys()),
             "execution_trace": context.execution_trace,
         },
@@ -318,7 +447,6 @@ def record_job_failure(
         db.rollback()
         return
 
-    # Store exception type only; never persist a potentially sensitive payload.
     safe_error = type(error).__name__
 
     job.last_error = safe_error[:2000]

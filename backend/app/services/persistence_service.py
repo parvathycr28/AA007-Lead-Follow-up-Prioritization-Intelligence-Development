@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
@@ -32,7 +31,6 @@ class PersistenceService:
     ) -> P01LeadCreateResponse:
         """Create a scoped lead, processing job and audit atomically."""
 
-        # Resolve the team from the authenticated user's permissions.
         if user.role == "admin":
             if request.team_id is None:
                 raise HTTPException(
@@ -73,13 +71,11 @@ class PersistenceService:
                 detail="Unsupported user role.",
             )
 
-        # Normalize the request for durable job storage and replay checks.
         job_payload = request.model_dump(
             mode="json",
             exclude={"idempotency_key", "team_id"},
         )
 
-        # Return the original result for an identical idempotent request.
         existing_job = db.scalar(
             select(WorkflowJob).where(
                 WorkflowJob.organization_id == user.organization_id,
@@ -191,7 +187,6 @@ class PersistenceService:
         except IntegrityError as exc:
             db.rollback()
 
-            # Another request may have won an idempotency race.
             existing_job = db.scalar(
                 select(WorkflowJob).where(
                     WorkflowJob.organization_id == user.organization_id,
@@ -304,6 +299,7 @@ class PersistenceService:
                 "engine_version": latest_run.engine_version,
                 "policy_version": latest_run.policy_version,
                 "eligible": latest_run.eligible,
+                "actionable": latest_run.eligible is True,
                 "recommendation": latest_run.recommendation,
                 "score": float(latest_run.score),
                 "reason_codes": latest_run.reason_codes,

@@ -89,7 +89,7 @@ def create_hot_lead(db, user):
 def test_worker_persists_decision_and_audit_across_sessions(
     p01_db_session,
 ):
-    """Verify durable processing and persistence after a new session."""
+    """Verify durable processing and fail-closed eligibility persistence."""
 
     engine = p01_db_session.get_bind()
 
@@ -131,10 +131,19 @@ def test_worker_persists_decision_and_audit_across_sessions(
         assert run is not None
         assert run.recommendation == "FOLLOW_UP_NOW"
         assert float(run.score) == 95.0
-        assert run.eligible is True
+
+        # P01 direct creation does not provide P03 eligibility evidence.
+        # The worker must therefore fail closed.
+        assert run.eligible is False
+        assert run.input_snapshot["eligibility"] == {
+            "eligible": False,
+            "reason_codes": ["ELIGIBILITY_NOT_EVALUATED"],
+        }
+
         assert run.reason_codes
         assert run.input_snapshot["external_lead_id"] == "LEAD-HOT-001"
         assert run.decision_snapshot["workflow_status"] == "completed"
+        assert run.decision_snapshot["eligibility"]["eligible"] is False
 
         audit_events = db.scalars(
             select(AuditEvent).where(
@@ -159,7 +168,11 @@ def test_worker_persists_decision_and_audit_across_sessions(
             "p01-integration-worker"
         )
         assert evaluation_audit.evidence["engine_version"]
-        assert evaluation_audit.evidence["policy_version"]
+        assert evaluation_audit.evidence["scoring_policy_version"]
+        assert evaluation_audit.evidence["eligibility"] == {
+            "eligible": False,
+            "reason_codes": ["ELIGIBILITY_NOT_EVALUATED"],
+        }
 
         saved_run_id = run.id
         saved_job_id = job.id
@@ -186,6 +199,7 @@ def test_worker_persists_decision_and_audit_across_sessions(
 
         assert persisted_run is not None
         assert persisted_run.recommendation == "FOLLOW_UP_NOW"
+        assert persisted_run.eligible is False
 
         assert persisted_job is not None
         assert persisted_job.status == "completed"
@@ -274,6 +288,7 @@ def test_separate_worker_process_picks_up_and_persists_job(
         assert persisted_run is not None
         assert persisted_run.recommendation == "FOLLOW_UP_NOW"
         assert float(persisted_run.score) == 95.0
+        assert persisted_run.eligible is False
 
         evaluation_audit = restarted_db.scalar(
             select(AuditEvent).where(

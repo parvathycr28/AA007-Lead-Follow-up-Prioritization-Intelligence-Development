@@ -1,9 +1,12 @@
 import pytest
+from datetime import datetime
 from fastapi.testclient import TestClient
+from sqlalchemy import select, func
 
 from app.db.models.identity import AppUser
 from app.db.models.tenancy import Organization, Team
 from app.db.models.intake import IntakeBatch, IntakeRow
+from app.db.models import Obligation
 from app.db.session import get_db
 from app.main import app
 from app.security.authentication import hash_access_token
@@ -191,11 +194,12 @@ def test_p02_changed_payload_with_same_key_returns_conflict(
     )
 
     assert second.status_code == 409
+
+
 def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select, func
     from app.db.models import (
         AuditEvent,
         IntakeBatch,
@@ -209,6 +213,8 @@ def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
     token = create_user(p01_db_session, organization, team)
     p01_db_session.commit()
     headers = {"Authorization": f"Bearer {token}"}
+
+    received_at = "2026-11-20T17:50:00+05:30"
 
     batch_response = p02_client.post(
         "/api/v1/intake-batches",
@@ -230,8 +236,10 @@ def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
                         "stage": "Warm",
                         "declared_need": "Product demonstration",
                         "contact_available": True,
+                        "synthetic_outreach_status": "eligible",
                         "pending_follow_up": False,
                         "engagement_events": [],
+                        "received_at": received_at,
                     },
                 }
             ],
@@ -248,7 +256,6 @@ def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
 
     assert process_response.status_code == 200, process_response.text
     result = process_response.json()
-    print("PROCESS RESULT:", process_response.status_code, process_response.text)
     assert result["status"] == "completed"
     assert result["rows"][0]["status"] == "accepted"
 
@@ -263,6 +270,22 @@ def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
     assert p01_db_session.scalar(
         select(func.count()).select_from(WorkflowJob)
     ) == 1
+
+    obligations = p01_db_session.scalars(
+        select(Obligation).where(Obligation.kind == "initial")
+    ).all()
+
+    assert len(obligations) == 1
+    obligation = obligations[0]
+
+    assert obligation.due_at == datetime.fromisoformat(
+        "2026-11-23T09:20:00+05:30"
+    )
+    assert obligation.calendar_id == "APEX-WEEKDAY"
+    assert obligation.calendar_version == "1.0.0"
+    assert obligation.policy_id == "APEX-RESPONSE"
+    assert obligation.policy_version == "1.0.0"
+    assert obligation.logical_sequence == 1
 
     audit = p01_db_session.scalar(
         select(AuditEvent).where(AuditEvent.action == "lead.created")
@@ -279,11 +302,12 @@ def test_process_valid_intake_row_creates_lead_job_observation_and_audit(
 
     batch = p01_db_session.get(IntakeBatch, batch_id)
     assert batch.status == "completed"
+
+
 def test_processing_same_batch_twice_does_not_create_duplicates(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select, func
     from app.db.models import (
         AuditEvent,
         ScopedLead,
@@ -312,8 +336,10 @@ def test_processing_same_batch_twice_does_not_create_duplicates(
                     "source": "manual",
                     "stage": "Warm",
                     "contact_available": True,
+                    "synthetic_outreach_status": "eligible",
                     "pending_follow_up": False,
                     "engagement_events": [],
+                    "received_at": "2026-11-23T09:00:00+05:30",
                 },
             }
         ],
@@ -359,11 +385,18 @@ def test_processing_same_batch_twice_does_not_create_duplicates(
             AuditEvent.action == "lead.created"
         )
     ) == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(Obligation).where(
+            Obligation.kind == "initial"
+        )
+    ) == 1
+
+
 def test_new_source_revision_requires_review_without_overwriting_lead(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select, func
     from app.db.models import (
         ScopedLead,
         SourceObservation,
@@ -392,6 +425,9 @@ def test_new_source_revision_requires_review_without_overwriting_lead(
                     "source": "manual",
                     "stage": "Warm",
                     "declared_need": "Original need",
+                    "contact_available": True,
+                    "synthetic_outreach_status": "eligible",
+                    "received_at": "2026-11-23T09:00:00+05:30",
                 },
             }
         ],
@@ -429,6 +465,8 @@ def test_new_source_revision_requires_review_without_overwriting_lead(
                     "source": "manual",
                     "stage": "Hot",
                     "declared_need": "Changed need",
+                    "contact_available": True,
+                    "received_at": "2026-11-23T10:00:00+05:30",
                 },
             }
         ],
@@ -469,15 +507,22 @@ def test_new_source_revision_requires_review_without_overwriting_lead(
         select(func.count()).select_from(WorkflowJob)
     ) == 1
 
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(Obligation).where(
+            Obligation.kind == "initial"
+        )
+    ) == 1
+
     review_row = p01_db_session.scalar(
         select(IntakeRow).where(IntakeRow.batch_id == second_batch_id)
     )
     assert review_row.validation_errors[-1]["code"] == "NEW_SOURCE_REVISION_REVIEW"
+
+
 def test_invalid_row_correction_creates_linked_row_and_is_idempotent(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select, func
     from app.db.models import IntakeCorrection, IntakeRow
 
     organization, team = create_org_team(p01_db_session)
@@ -581,11 +626,12 @@ def test_invalid_row_correction_creates_linked_row_and_is_idempotent(
     assert p01_db_session.scalar(
         select(func.count()).select_from(IntakeCorrection)
     ) == 1
+
+
 def test_corrected_row_can_be_processed_without_changing_original(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select, func
     from app.db.models import (
         IntakeRow,
         IntakeCorrection,
@@ -704,11 +750,12 @@ def test_corrected_row_can_be_processed_without_changing_original(
             AuditEvent.action == "lead.created"
         )
     ) == 1
+
+
 def test_review_queue_returns_only_rows_in_users_team(
     p02_client,
     p01_db_session,
 ):
-    from sqlalchemy import select
     from app.db.models import IntakeRow
 
     organization, team = create_org_team(p01_db_session)
@@ -745,9 +792,6 @@ def test_review_queue_returns_only_rows_in_users_team(
 
     batch_id = staged.json()["batch_id"]
 
-    # Processing an existing source identity with a new revision
-    # is already covered by the source-revision conflict test.
-    # Here, mark this invalid row for review to test queue visibility.
     row_id = staged.json()["rows"][0]["row_id"]
     row = p01_db_session.get(IntakeRow, row_id)
     row.status = "needs_review"
