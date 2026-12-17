@@ -1,6 +1,6 @@
+
 import hashlib
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -12,6 +12,10 @@ from app.db.models import (
     ScopedLead,
     SourceObservation,
     WorkflowJob,
+)
+from app.services.eligibility_service import evaluate_eligibility
+from app.services.response_deadline_service import (
+    build_initial_response_obligation,
 )
 
 
@@ -36,6 +40,7 @@ def _business_snapshot(values: dict) -> dict:
         "stage",
         "last_contact_at",
         "contact_available",
+        "synthetic_outreach_status",
         "pending_follow_up",
         "follow_up_due_at",
         "received_at",
@@ -52,6 +57,23 @@ def _mark_review(row: IntakeRow, code: str, message: str) -> None:
         {"field": "source_identity", "code": code, "message": message},
     ]
     row.row_version += 1
+
+
+def _initial_response_clock_snapshot(obligation) -> dict | None:
+    """Capture the original versioned clock when the job is created."""
+
+    if obligation is None:
+        return None
+
+    return {
+        "obligation_id": str(obligation.id),
+        "kind": obligation.kind,
+        "due_at": obligation.due_at.isoformat(),
+        "calendar_id": obligation.calendar_id,
+        "calendar_version": obligation.calendar_version,
+        "policy_id": obligation.policy_id,
+        "policy_version": obligation.policy_version,
+    }
 
 
 def process_intake_batch(db, user, batch_id):
@@ -157,6 +179,7 @@ def process_intake_batch(db, user, batch_id):
                 continue
 
             lead_id = values["lead_id"].strip()
+
             if db.scalar(
                 select(ScopedLead).where(
                     ScopedLead.organization_id == user.organization_id,
@@ -196,6 +219,29 @@ def process_intake_batch(db, user, batch_id):
             db.add(lead)
             db.flush()
 
+            eligibility = evaluate_eligibility(
+                contact_available=lead.contact_available,
+                synthetic_outreach_status=values.get(
+                    "synthetic_outreach_status"
+                ),
+            )
+
+            initial_obligation = None
+
+            if eligibility.eligible:
+                initial_obligation = build_initial_response_obligation(
+                    organization_id=user.organization_id,
+                    team_id=batch.team_id,
+                    lead_id=lead.id,
+                    received_at=lead.received_at,
+                )
+                db.add(initial_obligation)
+                db.flush()
+
+            initial_response_clock = (
+                _initial_response_clock_snapshot(initial_obligation)
+            )
+
             observation = SourceObservation(
                 organization_id=user.organization_id,
                 source=source,
@@ -209,6 +255,7 @@ def process_intake_batch(db, user, batch_id):
             db.flush()
 
             job_key = f"intake:{source_key}"
+
             job_payload = {
                 "lead_id": lead.lead_id,
                 "source": lead.source,
@@ -220,6 +267,18 @@ def process_intake_batch(db, user, batch_id):
                     if lead.last_contact_at else None
                 ),
                 "contact_available": lead.contact_available,
+                "synthetic_outreach_status": values.get(
+                    "synthetic_outreach_status"
+                ),
+                "eligibility": {
+                    "eligible": eligibility.eligible,
+                    "reason_codes": list(eligibility.reason_codes),
+                },
+                "initial_obligation_id": (
+                    str(initial_obligation.id)
+                    if initial_obligation else None
+                ),
+                "initial_response_clock": initial_response_clock,
                 "pending_follow_up": lead.pending_follow_up,
                 "follow_up_due_at": (
                     lead.follow_up_due_at.isoformat()
@@ -259,6 +318,14 @@ def process_intake_batch(db, user, batch_id):
                     "external_lead_id": lead.lead_id,
                     "identity_status": lead.identity_status,
                     "row_version": lead.row_version,
+                    "eligible": eligibility.eligible,
+                    "eligibility_reason_codes": list(
+                        eligibility.reason_codes
+                    ),
+                    "initial_obligation_id": (
+                        str(initial_obligation.id)
+                        if initial_obligation else None
+                    ),
                 },
                 evidence={
                     "job_id": str(job.id),
@@ -266,6 +333,11 @@ def process_intake_batch(db, user, batch_id):
                     "operation": "durable_lead_creation",
                     "intake_batch_id": str(batch.id),
                     "intake_row_id": str(row.id),
+                    "eligibility": {
+                        "eligible": eligibility.eligible,
+                        "reason_codes": list(eligibility.reason_codes),
+                    },
+                    "initial_obligation": initial_response_clock,
                 },
                 correlation_id=str(job.id),
                 idempotency_key=f"intake-lead:{source_key}",
@@ -278,7 +350,9 @@ def process_intake_batch(db, user, batch_id):
             row.lead_id = lead.id
             row.source_observation_id = observation.id
             row.row_version += 1
+
         db.flush()
+
         remaining = db.scalar(
             select(IntakeRow.id).where(
                 IntakeRow.batch_id == batch.id,

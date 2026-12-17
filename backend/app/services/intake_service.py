@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
 
 
@@ -25,8 +26,6 @@ def calculate_payload_hash(values: dict[str, Any]) -> str:
 
 def validate_lead_values(values: dict[str, Any]) -> list[dict[str, str]]:
     """Return field-level errors without modifying submitted values."""
-    from datetime import datetime
-
     import re
 
     errors: list[dict[str, str]] = []
@@ -50,17 +49,45 @@ def validate_lead_values(values: dict[str, Any]) -> list[dict[str, str]]:
                 "message": "Enter a valid email address.",
             })
 
-    for field in ("last_contact_at", "follow_up_due_at", "received_at", "source_occurred_at"):
+    datetime_fields = (
+        "last_contact_at",
+        "follow_up_due_at",
+        "received_at",
+        "source_occurred_at",
+    )
+
+    for field in datetime_fields:
         value = values.get(field)
-        if value is not None:
-            try:
-                datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except (TypeError, ValueError):
-                errors.append({
-                    "field": field,
-                    "code": "INVALID_DATETIME",
-                    "message": f"{field} must be a valid ISO 8601 datetime.",
-                })
+
+        if value is None:
+            continue
+
+        try:
+            if isinstance(value, datetime):
+                parsed = value
+            elif isinstance(value, str):
+                parsed = datetime.fromisoformat(
+                    value.replace("Z", "+00:00")
+                )
+            else:
+                raise TypeError("Datetime value must be a string or datetime.")
+
+        except (TypeError, ValueError):
+            errors.append({
+                "field": field,
+                "code": "INVALID_DATETIME",
+                "message": f"{field} must be a valid ISO 8601 datetime.",
+            })
+            continue
+
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            errors.append({
+                "field": field,
+                "code": "TIMEZONE_REQUIRED",
+                "message": (
+                    f"{field} must include an explicit timezone or UTC offset."
+                ),
+            })
 
     for field in ("contact_available", "pending_follow_up"):
         value = values.get(field)
@@ -72,6 +99,7 @@ def validate_lead_values(values: dict[str, Any]) -> list[dict[str, str]]:
             })
 
     return errors
+
 
 def stage_intake_batch(db, user, request):
     """Persist a submitted intake batch and its validated row snapshots."""
@@ -190,10 +218,11 @@ def stage_intake_batch(db, user, request):
     for row in rows:
         db.refresh(row)
     return batch, rows, False
+
+
 def create_intake_correction(db, user, row_id, request):
     """Create a new corrected row while preserving the original row."""
     from uuid import uuid4
-    from datetime import datetime, timezone
 
     from fastapi import HTTPException
     from sqlalchemy import func, select

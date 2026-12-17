@@ -1,3 +1,4 @@
+
 import uuid
 from datetime import datetime, timezone
 
@@ -105,6 +106,10 @@ class Obligation(Base):
         DateTime(timezone=True),
         nullable=False,
     )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     calendar_id: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
@@ -112,6 +117,14 @@ class Obligation(Base):
     policy_version: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
+    )
+    calendar_version: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+    policy_id: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
     )
     row_version: Mapped[int] = mapped_column(
         Integer,
