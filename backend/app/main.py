@@ -1,4 +1,3 @@
-
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -7,6 +6,7 @@ from app.api.routes.leads import router as leads_router
 from app.api.routes.v1.leads import router as p01_leads_router
 from app.api.routes.v1.obligations import router as p01_obligations_router
 from app.api.routes.v1.intake import router as p02_intake_router
+from app.api.routes.v1.rep import router as p04_rep_router
 from app.db.session import dispose_engine
 
 
@@ -40,3 +40,4 @@ app.include_router(leads_router)
 app.include_router(p01_leads_router)
 app.include_router(p01_obligations_router)
 app.include_router(p02_intake_router)
+app.include_router(p04_rep_router)
