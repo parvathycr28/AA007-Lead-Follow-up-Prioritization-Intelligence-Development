@@ -225,2314 +225,8 @@ repomix-p04-validation.xml.sha256
 <files>
 This section contains the contents of the repository's files.
 
-<file path="backend/app/api/routes/v1/rep.py">
-from datetime import datetime, timezone
-from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
-from app.db.models.actions import ActionEvent
-from app.db.models.identity import AppUser
-from app.db.models.leads import ScopedLead
-from app.db.models.obligations import Obligation
-from app.db.models.runs import WorkflowRun
-from app.db.session import get_db
-from app.models.p04_api import (
-    P04ActionCreateRequest,
-    P04ActionResponse,
-    P04LeadContextResponse,
-    P04LeadDetailResponse,
-    P04QueueItemResponse,
-)
-from app.security.authentication import get_current_user
-from app.services.p04_action_service import P04ActionService
-
-
-router = APIRouter(
-    prefix="/api/v1/rep",
-    tags=["P04 - Representative Workspace"],
-)
-
-ACTIVE_STATUSES = ("pending", "assigned", "in_progress")
-VISIBLE_STATUSES = (*ACTIVE_STATUSES, "held")
-
-
-def require_rep(user: AppUser):
-    if user.role != "rep" or user.team_id is None:
-        raise HTTPException(
-            status_code=403,
-            detail="This workspace is available to assigned representatives.",
-        )
-
-
-def latest_run_id_for_lead(lead_id):
-    return (
-        select(WorkflowRun.id)
-        .where(WorkflowRun.lead_id == lead_id)
-        .order_by(
-            WorkflowRun.created_at.desc(),
-            WorkflowRun.id.desc(),
-        )
-        .limit(1)
-        .correlate_except(WorkflowRun)
-        .scalar_subquery()
-    )
-
-
-def build_queue_item(
-    obligation: Obligation,
-    lead: ScopedLead,
-) -> P04QueueItemResponse:
-    now = datetime.now(timezone.utc)
-
-    if now > obligation.due_at:
-        due_state = "overdue"
-    elif now == obligation.due_at:
-        due_state = "due"
-    else:
-        due_state = "upcoming"
-
-    return P04QueueItemResponse(
-        obligation_id=str(obligation.id),
-        lead_id=str(lead.id),
-        external_lead_id=lead.lead_id,
-        kind=obligation.kind,
-        status=obligation.status,
-        due_at=obligation.due_at,
-        due_state=due_state,
-        row_version=obligation.row_version,
-    )
-
-
-def build_action_response(event: ActionEvent) -> P04ActionResponse:
-    return P04ActionResponse(
-        action_event_id=str(event.id),
-        obligation_id=str(event.obligation_id),
-        callback_obligation_id=event.evidence.get(
-            "callback_obligation_id"
-        ),
-        action_type=event.action_type,
-        outcome=event.outcome,
-        channel=event.channel,
-        occurred_at=event.occurred_at,
-        recorded_at=event.recorded_at,
-        row_version=int(
-            event.evidence.get("row_version_after", 1)
-        ),
-    )
-
-
-@router.get(
-    "/queue",
-    response_model=list[P04QueueItemResponse],
-)
-def get_rep_queue(
-    db: Session = Depends(get_db),
-    user: AppUser = Depends(get_current_user),
-):
-    """Return eligible active and held obligations assigned to this representative."""
-
-    require_rep(user)
-
-    latest_run_id = latest_run_id_for_lead(ScopedLead.id)
-
-    statement = (
-        select(Obligation, ScopedLead)
-        .join(
-            ScopedLead,
-            (ScopedLead.id == Obligation.lead_id)
-            & (
-                ScopedLead.organization_id
-                == Obligation.organization_id
-            )
-            & (ScopedLead.team_id == Obligation.team_id),
-        )
-        .join(
-            WorkflowRun,
-            WorkflowRun.id == latest_run_id,
-        )
-        .where(
-            Obligation.organization_id == user.organization_id,
-            Obligation.team_id == user.team_id,
-            Obligation.assigned_user_id == user.id,
-            Obligation.status.in_(VISIBLE_STATUSES),
-            ScopedLead.identity_status == "accepted",
-            WorkflowRun.organization_id == user.organization_id,
-            WorkflowRun.team_id == user.team_id,
-            WorkflowRun.eligible.is_(True),
-        )
-        .order_by(Obligation.due_at.asc(), Obligation.created_at.asc())
-    )
-
-    rows = db.execute(statement).all()
-
-    return [
-        build_queue_item(obligation, lead)
-        for obligation, lead in rows
-    ]
-
-
-@router.get(
-    "/leads/{lead_id}",
-    response_model=P04LeadDetailResponse,
-)
-def get_rep_lead_detail(
-    lead_id: UUID,
-    db: Session = Depends(get_db),
-    user: AppUser = Depends(get_current_user),
-):
-    """Return assigned lead context, persisted decision and action history."""
-
-    require_rep(user)
-
-    lead = db.scalar(
-        select(ScopedLead).where(
-            ScopedLead.id == lead_id,
-            ScopedLead.organization_id == user.organization_id,
-            ScopedLead.team_id == user.team_id,
-            ScopedLead.identity_status == "accepted",
-        )
-    )
-
-    if lead is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Lead not found.",
-        )
-
-    run = db.scalar(
-        select(WorkflowRun)
-        .where(
-            WorkflowRun.lead_id == lead.id,
-            WorkflowRun.organization_id == user.organization_id,
-            WorkflowRun.team_id == user.team_id,
-        )
-        .order_by(
-            WorkflowRun.created_at.desc(),
-            WorkflowRun.id.desc(),
-        )
-        .limit(1)
-    )
-
-    if run is None or not run.eligible:
-        raise HTTPException(
-            status_code=404,
-            detail="Eligible lead decision not found.",
-        )
-
-    obligation = db.scalar(
-        select(Obligation)
-        .where(
-            Obligation.lead_id == lead.id,
-            Obligation.organization_id == user.organization_id,
-            Obligation.team_id == user.team_id,
-            Obligation.assigned_user_id == user.id,
-            Obligation.status.in_((*VISIBLE_STATUSES, "resolved")),
-        )
-        .order_by(
-            Obligation.status.notin_(ACTIVE_STATUSES),
-            Obligation.due_at.asc(),
-        )
-        .limit(1)
-    )
-
-    if obligation is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No active obligation is assigned to this representative.",
-        )
-
-    events = db.scalars(
-        select(ActionEvent)
-        .join(
-            Obligation,
-            (Obligation.id == ActionEvent.obligation_id)
-            & (
-                Obligation.organization_id
-                == ActionEvent.organization_id
-            )
-            & (Obligation.team_id == ActionEvent.team_id),
-        )
-        .where(
-            Obligation.lead_id == lead.id,
-            ActionEvent.organization_id == user.organization_id,
-            ActionEvent.team_id == user.team_id,
-        )
-        .order_by(
-            ActionEvent.occurred_at.asc(),
-            ActionEvent.recorded_at.asc(),
-        )
-    ).all()
-
-    return P04LeadDetailResponse(
-        lead_id=str(lead.id),
-        external_lead_id=lead.lead_id,
-        organization_id=str(lead.organization_id),
-        team_id=str(lead.team_id),
-        lead_context=P04LeadContextResponse(
-            external_lead_id=lead.lead_id,
-            source=lead.source,
-            stage=lead.stage,
-            declared_need=lead.declared_need,
-            last_contact_at=lead.last_contact_at,
-            contact_available=lead.contact_available,
-            pending_follow_up=lead.pending_follow_up,
-            follow_up_due_at=lead.follow_up_due_at,
-            received_at=lead.received_at,
-            source_occurred_at=lead.source_occurred_at,
-        ),
-        eligibility={
-            "eligible": run.eligible,
-            "reason_codes": run.reason_codes,
-            "input_snapshot": run.input_snapshot,
-        },
-        recommendation={
-            "action": run.recommendation,
-            "score": float(run.score),
-            "reason_codes": run.reason_codes,
-            "decision_snapshot": run.decision_snapshot,
-        },
-        obligation=build_queue_item(obligation, lead),
-        action_history=[
-            build_action_response(event)
-            for event in events
-        ],
-    )
-
-
-@router.post(
-    "/obligations/{obligation_id}/actions",
-    response_model=P04ActionResponse,
-)
-def record_rep_action(
-    obligation_id: UUID,
-    request: P04ActionCreateRequest,
-    db: Session = Depends(get_db),
-    user: AppUser = Depends(get_current_user),
-):
-    """Record a representative action with version and assignment checks."""
-
-    require_rep(user)
-
-    return P04ActionService.record(
-        db=db,
-        user=user,
-        obligation_id=obligation_id,
-        request=request,
-    )
-</file>
-
-<file path="backend/app/models/p04_api.py">
-from datetime import datetime
-from typing import Any, Literal
-
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    field_validator,
-    model_validator,
-)
-
-
-class P04ActionCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action_type: Literal[
-        "attempt",
-        "response",
-        "callback",
-        "disposition",
-        "handoff",
-    ]
-    outcome: str = Field(min_length=1, max_length=100)
-    channel: str = Field(min_length=1, max_length=50)
-    occurred_at: datetime
-    expected_row_version: int = Field(ge=1)
-    idempotency_key: str = Field(min_length=1, max_length=150)
-    evidence: dict[str, Any] = Field(default_factory=dict)
-    callback_at: datetime | None = None
-    disposition: str | None = Field(default=None, max_length=100)
-    qualifies_as_response: bool | None = None
-
-    @field_validator("occurred_at", "callback_at")
-    @classmethod
-    def timestamps_must_be_timezone_aware(cls, value):
-        if value is not None and (
-            value.tzinfo is None or value.utcoffset() is None
-        ):
-            raise ValueError("Timestamp must include a timezone.")
-        return value
-
-    @field_validator("outcome", "channel", "idempotency_key")
-    @classmethod
-    def values_must_not_be_blank(cls, value):
-        if not value.strip():
-            raise ValueError("Value must not be blank.")
-        return value
-
-    @field_validator("disposition")
-    @classmethod
-    def disposition_must_not_be_blank(cls, value):
-        if value is not None and not value.strip():
-            raise ValueError("Disposition must not be blank.")
-        return value
-
-    @model_validator(mode="after")
-    def validate_action_fields(self):
-        if self.action_type == "callback" and self.callback_at is None:
-            raise ValueError("callback_at is required for callback actions.")
-
-        if (
-            self.action_type not in ("callback", "response")
-            and self.callback_at is not None
-        ):
-            raise ValueError(
-                "callback_at is only valid for callback or response actions."
-            )
-
-        if (
-            self.action_type == "response"
-            and self.callback_at is not None
-            and self.qualifies_as_response is not True
-        ):
-            raise ValueError(
-                "A callback may only be scheduled with a qualifying response."
-            )
-
-        if self.action_type == "disposition" and self.disposition is None:
-            raise ValueError("disposition is required for disposition actions.")
-
-        if self.action_type != "disposition" and self.disposition is not None:
-            raise ValueError("disposition is only valid for disposition actions.")
-
-        if self.action_type == "response" and self.qualifies_as_response is None:
-            raise ValueError(
-                "qualifies_as_response must be explicitly supplied for response actions."
-            )
-
-        if self.action_type != "response" and self.qualifies_as_response is not None:
-            raise ValueError(
-                "qualifies_as_response is only valid for response actions."
-            )
-
-        return self
-
-
-class P04ActionResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action_event_id: str
-    obligation_id: str
-    callback_obligation_id: str | None = None
-    action_type: str
-    outcome: str
-    channel: str | None
-    occurred_at: datetime
-    recorded_at: datetime
-    row_version: int
-
-
-class P04QueueItemResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    obligation_id: str
-    lead_id: str
-    external_lead_id: str
-    kind: str
-    status: str
-    due_at: datetime
-    due_state: str
-    row_version: int
-
-
-class P04LeadContextResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    external_lead_id: str
-    source: str
-    stage: str
-    declared_need: str | None
-    last_contact_at: datetime | None
-    contact_available: bool
-    pending_follow_up: bool
-    follow_up_due_at: datetime | None
-    received_at: datetime
-    source_occurred_at: datetime | None
-
-
-class P04LeadDetailResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    lead_id: str
-    external_lead_id: str
-    organization_id: str
-    team_id: str
-    lead_context: P04LeadContextResponse
-    eligibility: dict[str, Any]
-    recommendation: dict[str, Any]
-    obligation: P04QueueItemResponse
-    action_history: list[P04ActionResponse]
-</file>
-
-<file path="backend/app/services/p04_action_service.py">
-import hashlib
-import json
-from datetime import datetime, timezone
-from uuid import UUID
-
-from fastapi import HTTPException
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-
-from app.db.models.actions import ActionEvent
-from app.db.models.leads import ScopedLead
-from app.db.models.obligations import Obligation
-from app.models.p04_api import (
-    P04ActionCreateRequest,
-    P04ActionResponse,
-)
-from app.services.response_deadline_service import (
-    build_callback_obligation,
-)
-from app.services.obligation_deadline_service import get_deadline_state
-from app.db.models.audits import AuditEvent
-
-
-class P04ActionService:
-    ACTIVE_STATUSES = {"pending", "assigned", "in_progress"}
-
-    @staticmethod
-    def _fingerprint(request: P04ActionCreateRequest) -> str:
-        payload = request.model_dump(mode="json")
-        payload.pop("idempotency_key", None)
-
-        canonical = json.dumps(
-            payload,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    @staticmethod
-    def _find_existing(db: Session, user, idempotency_key: str):
-        return db.scalar(
-            select(ActionEvent).where(
-                ActionEvent.organization_id == user.organization_id,
-                ActionEvent.actor_id == user.id,
-                ActionEvent.idempotency_key == idempotency_key,
-            )
-        )
-
-    @classmethod
-    def _existing_response(
-        cls,
-        event: ActionEvent,
-        obligation_id: UUID,
-        fingerprint: str,
-    ) -> P04ActionResponse:
-        if (
-            event.obligation_id != obligation_id
-            or event.evidence.get("request_fingerprint") != fingerprint
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Idempotency key was already used for a different action.",
-            )
-
-        return P04ActionResponse(
-            action_event_id=str(event.id),
-            obligation_id=str(event.obligation_id),
-            callback_obligation_id=event.evidence.get(
-                "callback_obligation_id"
-            ),
-            action_type=event.action_type,
-            outcome=event.outcome,
-            channel=event.channel,
-            occurred_at=event.occurred_at,
-            recorded_at=event.recorded_at,
-            row_version=int(event.evidence["row_version_after"]),
-        )
-
-    @classmethod
-    def record(
-        cls,
-        db: Session,
-        user,
-        obligation_id: UUID,
-        request: P04ActionCreateRequest,
-    ) -> P04ActionResponse:
-        if user.role != "rep":
-            raise HTTPException(
-                status_code=403,
-                detail="Only representatives can record rep actions.",
-            )
-
-        fingerprint = cls._fingerprint(request)
-
-        try:
-            obligation = db.scalar(
-                select(Obligation)
-                .where(
-                    Obligation.id == obligation_id,
-                    Obligation.organization_id == user.organization_id,
-                )
-                .with_for_update()
-            )
-
-            if (
-                obligation is None
-                or obligation.team_id != user.team_id
-                or obligation.assigned_user_id != user.id
-            ):
-                raise HTTPException(
-                    status_code=404,
-                    detail="Obligation not found.",
-                )
-
-            # Recheck after acquiring the obligation lock. This allows
-            # a concurrent retry to return the committed original event.
-            existing = cls._find_existing(
-                db,
-                user,
-                request.idempotency_key,
-            )
-            if existing is not None:
-                db.rollback()
-                return cls._existing_response(
-                    existing,
-                    obligation_id,
-                    fingerprint,
-                )
-
-            if obligation.status not in cls.ACTIVE_STATUSES:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Obligation is not available for further actions.",
-                )
-
-            if obligation.row_version != request.expected_row_version:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "STALE_UPDATE",
-                        "message": "The obligation changed. Refresh before retrying.",
-                        "expected_row_version": request.expected_row_version,
-                        "current_row_version": obligation.row_version,
-                    },
-                )
-
-            now = datetime.now(timezone.utc)
-            before_status = obligation.status
-            before_version = obligation.row_version
-
-            callback_obligation = None
-
-            if request.action_type == "attempt":
-                obligation.status = "in_progress"
-
-            response_deadline_state = None
-
-            if (
-                request.action_type == "response"
-                and request.qualifies_as_response is True
-            ):
-                obligation.resolved_at = request.occurred_at
-                response_deadline_state = get_deadline_state(
-                    obligation=obligation,
-                    as_of=request.occurred_at,
-                )
-                obligation.status = "resolved"
-
-            if (
-                request.action_type == "callback"
-                or (
-                    request.action_type == "response"
-                    and request.callback_at is not None
-                )
-            ):
-                # Serialize callback sequence allocation for this lead.
-                lead = db.scalar(
-                    select(ScopedLead)
-                    .where(
-                        ScopedLead.id == obligation.lead_id,
-                        ScopedLead.organization_id == obligation.organization_id,
-                        ScopedLead.team_id == obligation.team_id,
-                    )
-                    .with_for_update()
-                )
-
-                if lead is None:
-                    raise HTTPException(
-                        status_code=404,
-                        detail="Lead not found.",
-                    )
-
-                latest_sequence = db.scalar(
-                    select(func.max(Obligation.logical_sequence)).where(
-                        Obligation.organization_id == obligation.organization_id,
-                        Obligation.lead_id == obligation.lead_id,
-                        Obligation.kind == "callback",
-                    )
-                )
-
-                next_sequence = (latest_sequence or 0) + 1
-
-                callback_obligation = build_callback_obligation(
-                    organization_id=obligation.organization_id,
-                    team_id=obligation.team_id,
-                    lead_id=obligation.lead_id,
-                    committed_callback_at=request.callback_at,
-                    logical_sequence=next_sequence,
-                )
-                callback_obligation.assigned_user_id = user.id
-                callback_obligation.created_at = now
-                callback_obligation.updated_at = now
-
-                db.add(callback_obligation)
-                db.flush()
-
-            obligation.row_version += 1
-            obligation.updated_at = now
-
-            evidence = dict(request.evidence)
-            evidence.update(
-                {
-                    "request_fingerprint": fingerprint,
-                    "row_version_before": before_version,
-                    "row_version_after": obligation.row_version,
-                    "status_before": before_status,
-                    "status_after": obligation.status,
-                    "recorded_outcome": request.outcome,
-                }
-            )
-
-            if request.disposition is not None:
-                evidence["disposition"] = request.disposition
-
-            if request.action_type == "response":
-                evidence["qualifies_as_response"] = (
-                    request.qualifies_as_response
-                )
-                evidence["deadline_state"] = response_deadline_state
-
-            if callback_obligation is not None:
-                evidence["callback_obligation_id"] = str(
-                    callback_obligation.id
-                )
-                evidence["callback_due_at"] = (
-                    callback_obligation.due_at.isoformat()
-                )
-                evidence["callback_logical_sequence"] = (
-                    callback_obligation.logical_sequence
-                )
-
-            event = ActionEvent(
-                organization_id=obligation.organization_id,
-                team_id=obligation.team_id,
-                actor_id=user.id,
-                obligation_id=obligation.id,
-                action_type=request.action_type,
-                outcome=request.outcome,
-                channel=request.channel,
-                evidence=evidence,
-                idempotency_key=request.idempotency_key,
-                occurred_at=request.occurred_at,
-            )
-
-            db.add(event)
-            db.flush()
-
-            if response_deadline_state is not None:
-                db.add(
-                    AuditEvent(
-                        organization_id=obligation.organization_id,
-                        team_id=obligation.team_id,
-                        actor_id=user.id,
-                        action="obligation.resolved",
-                        entity_type="obligation",
-                        entity_id=str(obligation.id),
-                        before_snapshot={
-                            "status": before_status,
-                            "due_at": obligation.due_at.isoformat(),
-                            "resolved_at": None,
-                            "row_version": before_version,
-                        },
-                        after_snapshot={
-                            "status": obligation.status,
-                            "due_at": obligation.due_at.isoformat(),
-                            "resolved_at": obligation.resolved_at.isoformat(),
-                            "deadline_state": response_deadline_state,
-                            "calendar_id": obligation.calendar_id,
-                            "calendar_version": obligation.calendar_version,
-                            "policy_id": obligation.policy_id,
-                            "policy_version": obligation.policy_version,
-                            "row_version": obligation.row_version,
-                        },
-                        evidence={
-                            "operation": "p04_qualified_response",
-                            "deadline_state": response_deadline_state,
-                            "resolved_at": obligation.resolved_at.isoformat(),
-                            "action_event_id": str(event.id),
-                        },
-                        correlation_id=str(obligation.id),
-                        idempotency_key=None,
-                        occurred_at=now,
-                    )
-                )
-
-            db.flush()
-            db.commit()
-            db.refresh(event)
-
-            return P04ActionResponse(
-                action_event_id=str(event.id),
-                obligation_id=str(obligation.id),
-                callback_obligation_id=(
-                    str(callback_obligation.id)
-                    if callback_obligation is not None
-                    else None
-                ),
-                action_type=event.action_type,
-                outcome=event.outcome,
-                channel=event.channel,
-                occurred_at=event.occurred_at,
-                recorded_at=event.recorded_at,
-                row_version=obligation.row_version,
-            )
-
-        except IntegrityError as exc:
-            db.rollback()
-
-            existing = cls._find_existing(
-                db,
-                user,
-                request.idempotency_key,
-            )
-            if existing is not None:
-                return cls._existing_response(
-                    existing,
-                    obligation_id,
-                    fingerprint,
-                )
-
-            raise HTTPException(
-                status_code=409,
-                detail="Action conflicts with an existing record. Refresh and retry.",
-            ) from exc
-
-        except Exception:
-            db.rollback()
-            raise
-</file>
-
-<file path="backend/tests/test_p04_actions.py">
-from datetime import datetime, timedelta, timezone
-
-import pytest
-from fastapi import HTTPException
-from sqlalchemy import select
-
-from app.db.models.actions import ActionEvent
-from app.db.models.audits import AuditEvent
-from app.db.models.identity import AppUser
-from app.db.models.obligations import Obligation
-from app.db.models.tenancy import Organization, Team
-from app.models.p01_api import (
-    P01LeadCreateRequest,
-    P01ObligationCreateRequest,
-)
-from app.models.p04_api import P04ActionCreateRequest
-from app.security.authentication import hash_access_token
-from app.services.obligation_service import ObligationService
-from app.services.p04_action_service import P04ActionService
-from app.services.persistence_service import PersistenceService
-
-
-def create_user(db, organization, team, username):
-    user = AppUser(
-        organization_id=organization.id,
-        team_id=team.id,
-        username=username,
-        role="rep",
-        token_hash=hash_access_token(f"token-{username}"),
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-    return user
-
-
-def create_scope(db, name, slug):
-    organization = Organization(name=name, slug=slug)
-    db.add(organization)
-    db.flush()
-
-    team = Team(
-        organization_id=organization.id,
-        name=f"{name} Team",
-    )
-    db.add(team)
-    db.flush()
-    return organization, team
-
-
-def create_assigned_obligation(db, user, suffix):
-    lead_request = P01LeadCreateRequest(
-        lead_id=f"P04-LEAD-{suffix}",
-        source="p04_test",
-        declared_need="P04 test lead",
-        stage="new",
-        contact_available=True,
-        pending_follow_up=False,
-        idempotency_key=f"p04-lead-{suffix}",
-    )
-    lead = PersistenceService.create_lead(
-        db=db,
-        user=user,
-        request=lead_request,
-    )
-
-    obligation_request = P01ObligationCreateRequest(
-        lead_id=lead.lead_id,
-        kind="initial",
-        logical_sequence=1,
-        due_at=datetime.now(timezone.utc) + timedelta(hours=2),
-        calendar_id="P04-TEST-CALENDAR",
-        policy_version="P04-TEST-POLICY-1",
-        idempotency_key=f"p04-obligation-{suffix}",
-    )
-    created = ObligationService.create(
-        db,
-        user,
-        obligation_request,
-    )
-
-    obligation = db.scalar(
-        select(Obligation).where(Obligation.id == created.obligation_id)
-    )
-    obligation.assigned_user_id = user.id
-    db.commit()
-    return lead, obligation
-
-
-def action_request(
-    *,
-    action_type="attempt",
-    idempotency_key="p04-action-1",
-    expected_row_version=1,
-    callback_at=None,
-    qualifies_as_response=None,
-    disposition=None,
-):
-    return P04ActionCreateRequest(
-        action_type=action_type,
-        outcome="connected",
-        channel="phone",
-        occurred_at=datetime.now(timezone.utc),
-        expected_row_version=expected_row_version,
-        idempotency_key=idempotency_key,
-        callback_at=callback_at,
-        qualifies_as_response=qualifies_as_response,
-        disposition=disposition,
-    )
-
-
-def test_attempt_records_event_and_increments_version(p01_db_session):
-    organization, team = create_scope(
-        p01_db_session, "P04 Attempt Org", "p04-attempt-org"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-attempt-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "ATTEMPT"
-    )
-
-    result = P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        action_request(),
-    )
-
-    assert result.action_type == "attempt"
-    assert result.row_version == 2
-
-    saved = p01_db_session.get(Obligation, obligation.id)
-    assert saved.status == "in_progress"
-    assert saved.row_version == 2
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-action-1"
-        )
-    )
-    assert event is not None
-    assert event.actor_id == user.id
-    assert event.obligation_id == obligation.id
-    assert event.evidence["row_version_before"] == 1
-    assert event.evidence["row_version_after"] == 2
-
-
-def test_stale_action_is_rejected_without_event(p01_db_session):
-    organization, team = create_scope(
-        p01_db_session, "P04 Stale Org", "p04-stale-org"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-stale-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "STALE"
-    )
-
-    P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        action_request(idempotency_key="p04-first-action"),
-    )
-
-    with pytest.raises(HTTPException) as error:
-        P04ActionService.record(
-            p01_db_session,
-            user,
-            obligation.id,
-            action_request(
-                idempotency_key="p04-stale-action",
-                expected_row_version=1,
-            ),
-        )
-
-    assert error.value.status_code == 409
-    assert error.value.detail["code"] == "STALE_UPDATE"
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-stale-action"
-        )
-    )
-    assert event is None
-
-
-def test_callback_creates_distinct_obligation_and_linked_event(
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Callback Org", "p04-callback-org"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-callback-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "CALLBACK"
-    )
-    callback_at = datetime.now(timezone.utc) + timedelta(hours=3)
-
-    result = P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        action_request(
-            action_type="callback",
-            idempotency_key="p04-callback-action",
-            callback_at=callback_at,
-        ),
-    )
-
-    assert result.callback_obligation_id is not None
-
-    callback = p01_db_session.get(
-        Obligation,
-        result.callback_obligation_id,
-    )
-    assert callback is not None
-    assert callback.id != obligation.id
-    assert callback.kind == "callback"
-    assert callback.due_at == callback_at
-    assert callback.assigned_user_id == user.id
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-callback-action"
-        )
-    )
-    assert event is not None
-    assert event.obligation_id == obligation.id
-    assert event.evidence["callback_obligation_id"] == str(callback.id)
-
-
-def test_identical_action_retry_returns_original_event(p01_db_session):
-    organization, team = create_scope(
-        p01_db_session, "P04 Retry Org", "p04-retry-org"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-retry-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "RETRY"
-    )
-    request = action_request(idempotency_key="p04-retry-action")
-
-    first = P04ActionService.record(
-        p01_db_session, user, obligation.id, request
-    )
-    second = P04ActionService.record(
-        p01_db_session, user, obligation.id, request
-    )
-
-    assert second.action_event_id == first.action_event_id
-    assert second.row_version == first.row_version
-
-    events = p01_db_session.scalars(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-retry-action"
-        )
-    ).all()
-    assert len(events) == 1
-
-
-def test_same_team_but_unassigned_rep_cannot_record_action(
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Assignment Org", "p04-assignment-org"
-    )
-    assigned_rep = create_user(
-        p01_db_session, organization, team, "p04-assigned-rep"
-    )
-    other_rep = create_user(
-        p01_db_session, organization, team, "p04-other-rep"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, assigned_rep, "ASSIGNMENT"
-    )
-
-    with pytest.raises(HTTPException) as error:
-        P04ActionService.record(
-            p01_db_session,
-            other_rep,
-            obligation.id,
-            action_request(idempotency_key="p04-forbidden-action"),
-        )
-
-    assert error.value.status_code == 404
-
-    saved = p01_db_session.get(Obligation, obligation.id)
-    assert saved.row_version == 1
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-forbidden-action"
-        )
-    )
-    assert event is None
-
-
-
-def test_qualified_response_resolves_obligation_and_audits_atomically(
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Qualified Response Org", "p04-qualified-response"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-qualified-response-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "QUALIFIED-RESPONSE"
-    )
-
-    result = P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        action_request(
-            action_type="response",
-            idempotency_key="p04-qualified-response-action",
-            qualifies_as_response=True,
-        ),
-    )
-
-    saved = p01_db_session.get(Obligation, obligation.id)
-    assert saved.status == "resolved"
-    assert saved.resolved_at is not None
-    assert saved.row_version == 2
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-qualified-response-action"
-        )
-    )
-    assert event is not None
-    assert event.evidence["qualifies_as_response"] is True
-    assert event.evidence["deadline_state"] == "on_time"
-
-    audit = p01_db_session.scalar(
-        select(AuditEvent).where(
-            AuditEvent.entity_id == str(obligation.id),
-            AuditEvent.action == "obligation.resolved",
-        )
-    )
-    assert audit is not None
-    assert audit.evidence["operation"] == "p04_qualified_response"
-    assert audit.evidence["action_event_id"] == str(event.id)
-    assert result.row_version == 2
-
-
-def test_non_qualified_response_records_event_without_resolution(
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Nonqualified Response Org", "p04-nonqualified"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-nonqualified-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "NONQUALIFIED-RESPONSE"
-    )
-
-    P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        action_request(
-            action_type="response",
-            idempotency_key="p04-nonqualified-response-action",
-            qualifies_as_response=False,
-        ),
-    )
-
-    saved = p01_db_session.get(Obligation, obligation.id)
-    assert saved.status == "pending"
-    assert saved.resolved_at is None
-    assert saved.row_version == 2
-
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-nonqualified-response-action"
-        )
-    )
-    assert event is not None
-    assert event.evidence["qualifies_as_response"] is False
-    assert event.evidence["deadline_state"] is None
-
-    audit = p01_db_session.scalar(
-        select(AuditEvent).where(
-            AuditEvent.entity_id == str(obligation.id),
-            AuditEvent.action == "obligation.resolved",
-        )
-    )
-    assert audit is None
-
-
-def test_qualified_response_can_schedule_separate_callback_atomically(
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Response Callback Org", "p04-response-callback"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-response-callback-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "RESPONSE-CALLBACK"
-    )
-    response_at = datetime(2026, 11, 23, 9, 18, tzinfo=timezone.utc)
-    callback_at = datetime(2026, 11, 23, 11, 30, tzinfo=timezone.utc)
-
-    request = P04ActionCreateRequest(
-        action_type="response",
-        outcome="connected",
-        channel="phone",
-        occurred_at=response_at,
-        expected_row_version=1,
-        idempotency_key="p04-response-with-callback",
-        qualifies_as_response=True,
-        callback_at=callback_at,
-    )
-
-    result = P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        request,
-    )
-
-    original = p01_db_session.get(Obligation, obligation.id)
-    callback = p01_db_session.get(
-        Obligation,
-        result.callback_obligation_id,
-    )
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-response-with-callback"
-        )
-    )
-    audit = p01_db_session.scalar(
-        select(AuditEvent).where(
-            AuditEvent.entity_id == str(obligation.id),
-            AuditEvent.action == "obligation.resolved",
-        )
-    )
-
-    assert original.status == "resolved"
-    assert original.row_version == 2
-    assert callback is not None
-    assert callback.id != original.id
-    assert callback.kind == "callback"
-    assert callback.assigned_user_id == user.id
-    assert callback.due_at == callback_at
-    assert result.callback_obligation_id == str(callback.id)
-    assert event is not None
-    assert event.action_type == "response"
-    assert event.evidence["qualifies_as_response"] is True
-    assert event.evidence["callback_obligation_id"] == str(callback.id)
-    assert event.evidence["callback_due_at"] == callback_at.isoformat()
-    assert audit is not None
-    assert audit.evidence["action_event_id"] == str(event.id)
-
-
-def test_handoff_records_event_without_reassigning_obligation(p01_db_session):
-    organization, team = create_scope(
-        p01_db_session, "P04 Handoff Org", "p04-handoff"
-    )
-    user = create_user(
-        p01_db_session, organization, team, "p04-handoff-user"
-    )
-    _, obligation = create_assigned_obligation(
-        p01_db_session, user, "HANDOFF"
-    )
-
-    request = action_request(
-        action_type="handoff",
-        idempotency_key="p04-handoff-record",
-    )
-    result = P04ActionService.record(
-        p01_db_session,
-        user,
-        obligation.id,
-        request,
-    )
-
-    p01_db_session.refresh(obligation)
-    event = p01_db_session.scalar(
-        select(ActionEvent).where(
-            ActionEvent.idempotency_key == "p04-handoff-record"
-        )
-    )
-
-    assert result.action_type == "handoff"
-    assert event is not None
-    assert event.action_type == "handoff"
-    assert obligation.assigned_user_id == user.id
-    assert obligation.status == "pending"
-    assert obligation.row_version == 2
-    assert result.callback_obligation_id is None
-</file>
-
-<file path="backend/tests/test_p04_rep_api.py">
-from datetime import datetime, timedelta, timezone
-
-import pytest
-from fastapi.testclient import TestClient
-
-from app.db.models.identity import AppUser
-from app.db.models.leads import ScopedLead
-from app.db.models.runs import WorkflowRun
-from app.db.session import get_db
-from app.db.models.tenancy import Organization, Team
-from app.main import app
-from app.models.p01_api import (
-    P01LeadCreateRequest,
-    P01ObligationCreateRequest,
-)
-from app.security.authentication import hash_access_token
-from app.services.obligation_service import ObligationService
-from app.services.persistence_service import PersistenceService
-from app.db.models.obligations import Obligation
-
-
-def create_scope(db, name):
-    organization = Organization(name=name, slug=name.lower().replace(" ", "-"))
-    db.add(organization)
-    db.flush()
-
-    team = Team(
-        organization_id=organization.id,
-        name=f"{name} Team",
-    )
-    db.add(team)
-    db.flush()
-    return organization, team
-
-
-def create_user(db, organization, team, username, role="rep"):
-    token = f"p04-api-token-{username}"
-    user = AppUser(
-        organization_id=organization.id,
-        team_id=team.id,
-        username=username,
-        role=role,
-        token_hash=hash_access_token(token),
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-    return user, token
-
-
-def create_lead_and_obligation(db, user, suffix, assigned=True):
-    lead_request = P01LeadCreateRequest(
-        lead_id=f"P04-API-{suffix}",
-        source="p04_api_test",
-        declared_need="API test requirement",
-        stage="new",
-        contact_available=True,
-        pending_follow_up=False,
-        idempotency_key=f"p04-api-lead-{suffix}",
-    )
-    created_lead = PersistenceService.create_lead(
-        db=db,
-        user=user,
-        request=lead_request,
-    )
-
-    lead = db.get(ScopedLead, created_lead.lead_id)
-    if lead is None:
-        raise AssertionError("Created lead was not persisted.")
-
-    obligation_request = P01ObligationCreateRequest(
-        lead_id=lead.id,
-        kind="initial",
-        logical_sequence=1,
-        due_at=datetime.now(timezone.utc) + timedelta(hours=2),
-        calendar_id="P04-API-CALENDAR",
-        policy_version="P04-API-POLICY-1",
-        idempotency_key=f"p04-api-obligation-{suffix}",
-    )
-    created_obligation = ObligationService.create(
-        db,
-        user,
-        obligation_request,
-    )
-
-    obligation = db.get(Obligation, created_obligation.obligation_id)
-    if assigned:
-        obligation.assigned_user_id = user.id
-
-    db.flush()
-    return lead, obligation
-
-
-def create_workflow_run(db, lead, eligible=True):
-    run = WorkflowRun(
-        organization_id=lead.organization_id,
-        team_id=lead.team_id,
-        lead_id=lead.id,
-        as_of=datetime.now(timezone.utc),
-        engine_version="p04-api-test-engine",
-        policy_version="p04-api-test-policy",
-        eligible=eligible,
-        recommendation="FOLLOW_UP_NOW",
-        score=75,
-        reason_codes=[] if eligible else ["OUTREACH_SUPPRESSED"],
-        input_snapshot={"test": True},
-        decision_snapshot={"recommendation": "FOLLOW_UP_NOW"},
-    )
-    db.add(run)
-    db.flush()
-    return run
-
-
-@pytest.fixture
-def api_client(p01_db_session):
-    def override_get_db():
-        yield p01_db_session
-
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as client:
-        yield client
-    app.dependency_overrides.clear()
-
-
-def auth(token):
-    return {"Authorization": f"Bearer {token}"}
-
-
-def test_rep_queue_requires_authentication(api_client):
-    response = api_client.get("/api/v1/rep/queue")
-    assert response.status_code == 401
-
-
-def test_rep_queue_only_returns_assigned_eligible_obligations(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Queue API Org"
-    )
-    user, token = create_user(
-        p01_db_session, organization, team, "p04-queue-rep"
-    )
-
-    assigned_lead, assigned_obligation = create_lead_and_obligation(
-        p01_db_session, user, "ASSIGNED", assigned=True
-    )
-    create_workflow_run(p01_db_session, assigned_lead, eligible=True)
-
-    unassigned_lead, _ = create_lead_and_obligation(
-        p01_db_session, user, "UNASSIGNED", assigned=False
-    )
-    create_workflow_run(p01_db_session, unassigned_lead, eligible=True)
-
-    ineligible_lead, ineligible_obligation = create_lead_and_obligation(
-        p01_db_session, user, "INELIGIBLE", assigned=True
-    )
-    create_workflow_run(p01_db_session, ineligible_lead, eligible=False)
-
-    p01_db_session.commit()
-
-    response = api_client.get(
-        "/api/v1/rep/queue",
-        headers=auth(token),
-    )
-
-    assert response.status_code == 200
-    queue_items = response.json()
-    returned_ids = {item["obligation_id"] for item in queue_items}
-
-    assert str(assigned_obligation.id) in returned_ids
-    assigned_item = next(
-        item for item in queue_items
-        if item["obligation_id"] == str(assigned_obligation.id)
-    )
-    assert assigned_item["lead_id"] == str(assigned_lead.id)
-    assert assigned_item["external_lead_id"] == assigned_lead.lead_id
-    assert str(ineligible_obligation.id) not in returned_ids
-
-
-def test_rep_can_read_assigned_lead_detail(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Detail API Org"
-    )
-    user, token = create_user(
-        p01_db_session, organization, team, "p04-detail-rep"
-    )
-
-    lead, obligation = create_lead_and_obligation(
-        p01_db_session, user, "DETAIL", assigned=True
-    )
-    create_workflow_run(p01_db_session, lead, eligible=True)
-    p01_db_session.commit()
-
-    response = api_client.get(
-        f"/api/v1/rep/leads/{lead.id}",
-        headers=auth(token),
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["lead_id"] == str(lead.id)
-    assert body["external_lead_id"] == lead.lead_id
-    assert body["eligibility"]["eligible"] is True
-
-    context = body["lead_context"]
-    assert context["external_lead_id"] == "P04-API-DETAIL"
-    assert context["source"] == "p04_api_test"
-    assert context["stage"] == "new"
-    assert context["declared_need"] == "API test requirement"
-    assert context["contact_available"] is True
-    assert context["pending_follow_up"] is False
-    assert context["received_at"] is not None
-
-    assert body["obligation"]["obligation_id"] == str(obligation.id)
-    assert body["action_history"] == []
-
-
-def test_rep_cannot_read_another_reps_unassigned_lead(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Assignment API Org"
-    )
-    owner, _ = create_user(
-        p01_db_session, organization, team, "p04-owner-rep"
-    )
-    other_rep, other_token = create_user(
-        p01_db_session, organization, team, "p04-other-rep"
-    )
-
-    lead, _ = create_lead_and_obligation(
-        p01_db_session, owner, "OTHER-OWNER", assigned=True
-    )
-    create_workflow_run(p01_db_session, lead, eligible=True)
-    p01_db_session.commit()
-
-    response = api_client.get(
-        f"/api/v1/rep/leads/{lead.id}",
-        headers=auth(other_token),
-    )
-
-    assert response.status_code == 404
-
-
-def test_non_rep_cannot_access_rep_queue(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Role API Org"
-    )
-    manager, token = create_user(
-        p01_db_session, organization, team, "p04-manager", role="manager"
-    )
-
-    response = api_client.get(
-        "/api/v1/rep/queue",
-        headers=auth(token),
-    )
-
-    assert response.status_code == 403
-
-
-def test_rep_lead_detail_returns_recorded_action_history(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Action History API Org"
-    )
-    user, token = create_user(
-        p01_db_session, organization, team, "p04-history-rep"
-    )
-
-    lead, obligation = create_lead_and_obligation(
-        p01_db_session, user, "HISTORY", assigned=True
-    )
-    create_workflow_run(p01_db_session, lead, eligible=True)
-    p01_db_session.commit()
-
-    action_response = api_client.post(
-        f"/api/v1/rep/obligations/{obligation.id}/actions",
-        headers=auth(token),
-        json={
-            "action_type": "attempt",
-            "outcome": "connected",
-            "channel": "phone",
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
-            "expected_row_version": 1,
-            "idempotency_key": "p04-history-attempt-1",
-            "evidence": {"test_reference": "history-check"},
-        },
-    )
-
-    assert action_response.status_code == 200
-    action_body = action_response.json()
-
-    detail_response = api_client.get(
-        f"/api/v1/rep/leads/{lead.id}",
-        headers=auth(token),
-    )
-
-    assert detail_response.status_code == 200
-    history = detail_response.json()["action_history"]
-
-    assert len(history) == 1
-    assert history[0]["action_event_id"] == action_body["action_event_id"]
-    assert history[0]["obligation_id"] == str(obligation.id)
-    assert history[0]["action_type"] == "attempt"
-    assert history[0]["outcome"] == "connected"
-
-    response_action = api_client.post(
-        f"/api/v1/rep/obligations/{obligation.id}/actions",
-        headers=auth(token),
-        json={
-            "action_type": "response",
-            "outcome": "qualified_response",
-            "channel": "phone",
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
-            "expected_row_version": 2,
-            "idempotency_key": "p04-history-qualified-response-1",
-            "qualifies_as_response": True,
-        },
-    )
-
-    assert response_action.status_code == 200
-
-    resolved_detail = api_client.get(
-        f"/api/v1/rep/leads/{lead.id}",
-        headers=auth(token),
-    )
-
-    assert resolved_detail.status_code == 200
-    resolved_body = resolved_detail.json()
-    assert resolved_body["obligation"]["status"] == "resolved"
-
-    resolved_history = resolved_body["action_history"]
-    assert len(resolved_history) == 2
-    assert resolved_history[1]["action_type"] == "response"
-    assert resolved_history[1]["outcome"] == "qualified_response"
-
-
-def test_held_obligation_is_visible_but_not_actionable(
-    api_client,
-    p01_db_session,
-):
-    organization, team = create_scope(
-        p01_db_session, "P04 Held Visibility Org"
-    )
-    user, token = create_user(
-        p01_db_session, organization, team, "p04-held-visibility"
-    )
-    lead, obligation = create_lead_and_obligation(
-        p01_db_session, user, "HELD-VISIBILITY", assigned=True
-    )
-    create_workflow_run(p01_db_session, lead, eligible=True)
-
-    obligation.status = "held"
-    p01_db_session.commit()
-
-    headers = auth(token)
-
-    queue_response = api_client.get(
-        "/api/v1/rep/queue",
-        headers=headers,
-    )
-    assert queue_response.status_code == 200
-    held_item = next(
-        item for item in queue_response.json()
-        if item["obligation_id"] == str(obligation.id)
-    )
-    assert held_item["status"] == "held"
-
-    detail_response = api_client.get(
-        f"/api/v1/rep/leads/{lead.id}",
-        headers=headers,
-    )
-    assert detail_response.status_code == 200
-    assert detail_response.json()["obligation"]["status"] == "held"
-
-    action_response = api_client.post(
-        f"/api/v1/rep/obligations/{obligation.id}/actions",
-        headers=headers,
-        json={
-            "action_type": "attempt",
-            "outcome": "attempted",
-            "channel": "phone",
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
-            "expected_row_version": obligation.row_version,
-            "idempotency_key": "p04-held-action-rejected",
-        },
-    )
-
-    assert action_response.status_code == 409
-    p01_db_session.refresh(obligation)
-    assert obligation.status == "held"
-    assert obligation.row_version == 1
-</file>
-
-<file path="docs/p04-validation.md">
-# APEX — P04 Representative Workspace Validation
-
-## Phase and tested source
-
-- Phase: P04 — Representative Workspace
-- Case: AA007
-- Domain: Sales Operations
-- Validation date: 2026-12-22
-- Git baseline: 7addbb2d7bab0c9e0780af63c775f192d3d3bf01
-- Baseline description: Accepted P03 merge commit.
-- P04 implementation state: Uncommitted working-tree changes were included in validation.
-- Formal P04 reviewer disposition: Pending.
-
-## Requirements and observed results
-
-| Requirement / check | Observed result | Evidence |
-|---|---|---|
-| Representative queue and lead context | Queue loaded successfully in the browser; lead detail and action history were exercised. | Manual P04 UI verification |
-| Record representative attempts | Attempt actions were recorded and visible in action history. | UI action history and database inspection |
-| Record qualifying response and callback | Qualifying response was recorded; callback was created as a separate obligation. | UI action history and callback queue |
-| Record callback action | Callback action was submitted and verified in the database. | UI action history and database inspection |
-| Prevent duplicate submissions | Single-submission verification produced exactly one matching database record. A synchronous in-flight guard was added to the UI save handler. | Frontend implementation and database verification |
-| Record handoff | Exactly one handoff event was found for the P04 UI verification outcome. | Database inspection |
-| Preserve assignment on handoff | Handoff actor and assigned user were both p02-local-test-rep; obligation remained in_progress. | Database inspection |
-| Authentication, role, organization/team scope and assignment | Automated tests verify authentication, rep-role restrictions, assigned-only queue access and cross-rep access denial. | `test_p04_rep_api.py` and `test_p04_actions.py` |
-| Held and inactive obligation protection | Held obligations are visible but not actionable; action service accepts only pending, assigned and in-progress statuses. | `test_held_obligation_is_visible_but_not_actionable`; `P04ActionService.record` |
-| Atomic version and conflict handling | Stale row versions return HTTP 409 with `STALE_UPDATE`; inactive obligations and idempotency conflicts return distinct HTTP 409 errors. | `test_stale_action_is_rejected_without_event`; `P04ActionService.record` |
-| Idempotency | Identical retries return the original event; conflicting key reuse returns HTTP 409. | `test_identical_action_retry_returns_original_event`; `P04ActionService.record` |
-| Backend regression | 150 passed, 1 warning, 0 failures. | `python -m pytest -q` |
-| Frontend TypeScript | Passed. | `npx tsc --noEmit` |
-| Frontend lint | Passed. | `npm run lint` |
-| Frontend production build | Passed; Vite built successfully. | `npm run build` |
-
-## Backend warning
-
-One non-blocking Starlette deprecation warning remains in
-`tests/test_callback_obligation.py:379`:
-`HTTP_422_UNPROCESSABLE_ENTITY` is deprecated; use
-`HTTP_422_UNPROCESSABLE_CONTENT` instead.
-
-No test failed.
-
-## Corrections and retesting
-
-- Updated representative action form styling to use the application theme.
-- Added a synchronous in-flight guard to prevent repeated action submissions while a save is in progress.
-- Rebuilt the frontend after these changes.
-- Re-ran frontend TypeScript, lint, and production build checks successfully.
-- Re-ran the complete backend test suite successfully: 150 passed.
-- Manually verified a handoff event and confirmed that it did not reassign the obligation.
-
-## Scope boundaries and outstanding decisions
-
-- Handoff records an action event; it does not reassign an obligation.
-- Assignment and reassignment remain outside P04 scope.
-- Approved contact-channel vocabulary is not documented in the repository. The API currently accepts any nonblank channel string. Customer/reviewer confirmation of the permitted channels and whether an explicit allowlist is required remain outstanding; no channel restrictions have been invented.
-- Formal reviewer disposition and phase closure are pending.
-- The existing Starlette deprecation warning is recorded for later cleanup.
-
-## Evidence artifacts
-
-- P04 entry snapshot: `repomix-p04-entry.xml`
-- P04 entry snapshot checksum: `repomix-p04-entry.xml.sha256`
-- Fresh post-validation snapshot: `repomix-p04-validation.xml` (148 files, 142,952 tokens).
-- SHA-256: `b8140931cdb0c714a9c2e919da651773090dea616cb254c717a34e9bc1441786`.
-- Checksum verification: PASS (`sha256sum -c`).
-
-## Reviewer disposition
-
-- Reviewer: Pending
-- Disposition: Pending
-- Date: Pending
-</file>
-
-<file path="frontend/src/RepWorkspace.tsx">
-import { useCallback, useRef, useState } from 'react'
-
-type QueueItem = {
-  obligation_id: string
-  lead_id: string
-  external_lead_id: string
-  kind: string
-  status: string
-  due_at: string
-  due_state: string
-  row_version: number
-}
-
-type LeadDetail = {
-  lead_id: string
-  external_lead_id: string
-  lead_context: {
-    external_lead_id: string
-    source: string
-    stage: string
-    declared_need: string | null
-    last_contact_at: string | null
-    contact_available: boolean | null
-    pending_follow_up: boolean
-    follow_up_due_at: string | null
-    received_at: string
-    source_occurred_at: string | null
-  }
-  eligibility: {
-    eligible: boolean
-    reason_codes: string[]
-  }
-  recommendation: Record<string, unknown> | null
-  obligation: {
-    obligation_id: string
-    kind: string
-    status: string
-    due_at: string
-    due_state: string
-    row_version: number
-  }
-  action_history: Array<{
-    action_event_id: string
-    action_type: string
-    outcome: string
-    channel: string
-    occurred_at: string
-    recorded_at: string
-    row_version: number
-  }>
-}
-
-const formatDate = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString() : 'Not recorded'
-
-function RepWorkspace() {
-  const actionInFlight = useRef(false)
-  const [token, setToken] = useState('')
-  const [authenticated, setAuthenticated] = useState(false)
-  const [queue, setQueue] = useState<QueueItem[]>([])
-  const [selected, setSelected] = useState<LeadDetail | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
-  const [actionType, setActionType] = useState<
-    'attempt' | 'response' | 'callback' | 'disposition' | 'handoff'
-  >('attempt')
-  const [outcome, setOutcome] = useState('connected')
-  const [channel, setChannel] = useState('phone')
-  const [occurredAt, setOccurredAt] = useState('')
-  const [callbackAt, setCallbackAt] = useState('')
-  const [disposition, setDisposition] = useState('')
-  const [qualifiesAsResponse, setQualifiesAsResponse] = useState('true')
-
-  const request = useCallback(async (path: string, options: RequestInit = {}) => {
-    const response = await fetch(path, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(options.headers || {}),
-      },
-    })
-
-    const data = await response.json().catch(() => null)
-
-    if (!response.ok) {
-      const detail = data?.detail
-      const code = typeof detail === 'object' && detail !== null
-        ? detail.code
-        : null
-      const message = typeof detail === 'string'
-        ? detail
-        : typeof detail?.message === 'string'
-          ? detail.message
-          : detail
-            ? JSON.stringify(detail)
-            : 'The request could not be completed.'
-
-      throw new Error(
-        `[${response.status}]${code ? ` ${code}` : ''} ${message}`,
-      )
-    }
-
-    return data
-  }, [token])
-
-  const loadQueue = async () => {
-    setLoading(true)
-    setError('')
-    setMessage('')
-    try {
-      const data = await request('/api/v1/rep/queue')
-      setQueue(data)
-      setAuthenticated(true)
-      setSelected(null)
-      setMessage(`Queue loaded: ${data.length} assigned obligation(s).`)
-    } catch (err) {
-      setAuthenticated(false)
-      setError(err instanceof Error ? err.message : 'Unable to load queue.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const openLead = async (leadId: string) => {
-    setLoading(true)
-    setError('')
-    setMessage('')
-    try {
-      const data = await request(`/api/v1/rep/leads/${encodeURIComponent(leadId)}`)
-      setSelected(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load lead.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const saveAction = async () => {
-    if (!selected || actionInFlight.current) return
-
-    actionInFlight.current = true
-    setLoading(true)
-    setError('')
-    setMessage('')
-
-    const requestBody: Record<string, unknown> = {
-      action_type: actionType,
-      outcome: outcome.trim(),
-      channel: channel.trim(),
-      occurred_at: occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString(),
-      expected_row_version: selected.obligation.row_version,
-      idempotency_key: crypto.randomUUID(),
-    }
-
-    if (actionType === 'callback' || actionType === 'response') {
-      if (actionType === 'callback' && !callbackAt) {
-        setError('Choose a callback date and time.')
-        setLoading(false)
-        return
-      }
-      if (callbackAt && (actionType === 'callback' || qualifiesAsResponse === 'true')) {
-        requestBody.callback_at = new Date(callbackAt).toISOString()
-      }
-    }
-
-    if (actionType === 'disposition') {
-      if (!disposition.trim()) {
-        setError('Enter a disposition before saving.')
-        setLoading(false)
-        return
-      }
-      requestBody.disposition = disposition.trim()
-    }
-
-    if (actionType === 'response') {
-      requestBody.qualifies_as_response = qualifiesAsResponse === 'true'
-    }
-
-    try {
-      const result = await request(
-        `/api/v1/rep/obligations/${selected.obligation.obligation_id}/actions`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-        },
-      )
-
-      const refreshed = await request(
-        `/api/v1/rep/leads/${encodeURIComponent(selected.lead_id)}`,
-      )
-      setSelected(refreshed)
-      const refreshedQueue = await request('/api/v1/rep/queue')
-      setQueue(refreshedQueue)
-
-      setMessage(
-        `Action recorded: ${result.action_type}. Obligation version is now ${result.row_version}.`,
-      )
-      setCallbackAt('')
-      setDisposition('')
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'Unable to save action.'
-
-      if (detail.includes('STALE_UPDATE')) {
-        setError(
-          `Stale update: ${detail} Refresh the queue, reopen this lead, and review its latest state before retrying.`,
-        )
-      } else if (detail.startsWith('[409]')) {
-        setError(
-          `Action conflict: ${detail} Refresh the queue and lead details before trying again. If the conflict remains, contact your administrator.`,
-        )
-      } else if (detail.startsWith('[403]')) {
-        setError(
-          `Permission denied: ${detail} Confirm that you are signed in with the correct representative account and that this obligation is assigned to you.`,
-        )
-      } else if (detail.startsWith('[422]')) {
-        setError(
-          `Action needs correction: ${detail} Review the action fields and correct the highlighted or invalid information before saving.`,
-        )
-      } else {
-        setError(
-          `Unable to save action: ${detail} Check the connection and entered information, then refresh and retry.`,
-        )
-      }
-    } finally {
-      actionInFlight.current = false
-      setLoading(false)
-    }
-  }
-
-  return (
-    <section className="rep-workspace">
-      <div className="rep-heading">
-        <div>
-          <p className="eyebrow">P04 / REPRESENTATIVE WORKSPACE</p>
-          <h2>My Follow-up Queue</h2>
-          <p>Review assigned eligible leads and record human actions.</p>
-        </div>
-        <span className="scenario-count">P04</span>
-      </div>
-
-      <div className="rep-auth-panel">
-        <label htmlFor="rep-token">API bearer token</label>
-        <div className="rep-auth-controls">
-          <input
-            id="rep-token"
-            type="password"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => {
-              setToken(event.target.value)
-              setAuthenticated(false)
-              setQueue([])
-              setSelected(null)
-            }}
-            placeholder="Enter your representative token"
-          />
-          <button
-            type="button"
-            onClick={loadQueue}
-            disabled={!token.trim() || loading}
-          >
-            {loading ? 'Loadingâ€¦' : 'Connect & load queue'}
-          </button>
-          <button
-            type="button"
-            className="rep-secondary-button"
-            onClick={loadQueue}
-            disabled={!authenticated || loading}
-          >
-            Refresh
-          </button>
-        </div>
-        <p className="muted-text">
-          Token is held in component memory only and is not saved to browser storage.
-        </p>
-      </div>
-
-      {error && <div className="rep-alert rep-error" role="alert">{error}</div>}
-      {message && <div className="rep-alert rep-success" role="status">{message}</div>}
-
-      {authenticated && (
-        <div className="rep-content">
-          <div className="rep-queue-panel">
-            <div className="rep-subheading">
-              <h3>Assigned obligations</h3>
-              <span>{queue.length} items</span>
-            </div>
-
-            {queue.length === 0 ? (
-              <p className="muted-text">
-                No assigned eligible obligations are currently available.
-              </p>
-            ) : (
-              <div className="rep-queue-list">
-                {queue.map((item) => (
-                  <button
-                    type="button"
-                    className={`rep-queue-item ${
-                      selected?.lead_id === item.lead_id ? 'selected' : ''
-                    }`}
-                    key={item.obligation_id}
-                    onClick={() => openLead(item.lead_id)}
-                  >
-                    <span className="rep-queue-title">
-                      {item.external_lead_id}
-                    </span>
-                    <span>{item.kind} Â· {item.status}</span>
-                    <span>Due: {formatDate(item.due_at)}</span>
-                    <span className="rep-due-state">{item.due_state}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="rep-detail-panel">
-            {!selected ? (
-              <div className="rep-empty-detail">
-                <h3>Lead context</h3>
-                <p>Select an assigned lead to review its evidence and action history.</p>
-              </div>
-            ) : (
-              <>
-                <div className="rep-subheading">
-                  <div>
-                    <p className="eyebrow">LEAD DETAILS</p>
-                    <h3>{selected.external_lead_id}</h3>
-                  </div>
-                  <span className="scenario-count">
-                    {selected.obligation.due_state}
-                  </span>
-                </div>
-
-                <div className="rep-facts">
-                  <div><span>Source</span><strong>{selected.lead_context.source}</strong></div>
-                  <div><span>Stage</span><strong>{selected.lead_context.stage}</strong></div>
-                  <div><span>Need</span><strong>{selected.lead_context.declared_need || 'Not recorded'}</strong></div>
-                  <div><span>Contact available</span><strong>{selected.lead_context.contact_available === null ? 'Unknown' : selected.lead_context.contact_available ? 'Yes' : 'No'}</strong></div>
-                  <div><span>Eligible</span><strong>{selected.eligibility.eligible ? 'Yes' : 'No'}</strong></div>
-                  <div><span>Obligation</span><strong>{selected.obligation.kind} Â· {selected.obligation.status}</strong></div>
-                  <div><span>Deadline</span><strong>{formatDate(selected.obligation.due_at)}</strong></div>
-                  <div><span>Last contact</span><strong>{formatDate(selected.lead_context.last_contact_at)}</strong></div>
-                </div>
-
-                {selected.eligibility.reason_codes.length > 0 && (
-                  <p className="muted-text">
-                    Eligibility reasons: {selected.eligibility.reason_codes.join(', ')}
-                  </p>
-                )}
-
-                <h4>Action history</h4>
-                {selected.action_history.length === 0 ? (
-                  <p className="muted-text">No actions have been recorded.</p>
-                ) : (
-                  <ol className="rep-history">
-                    {selected.action_history.map((action) => (
-                      <li key={action.action_event_id}>
-                        <strong>{action.action_type}</strong>
-                        <span>{action.outcome} Â· {action.channel}</span>
-                        <span>{formatDate(action.occurred_at)}</span>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-
-                {selected.obligation.status === 'pending' ||
-                selected.obligation.status === 'assigned' ||
-                selected.obligation.status === 'in_progress' ? (
-                  <div className="rep-action-panel">
-                    <h4>Record representative action</h4>
-                    <p className="muted-text">
-                      Current obligation version: {selected.obligation.row_version}
-                    </p>
-
-                    <label htmlFor="rep-action-type">Action</label>
-                    <select
-                      id="rep-action-type"
-                      value={actionType}
-                      onChange={(event) => setActionType(event.target.value as typeof actionType)}
-                    >
-                      <option value="attempt">Attempt</option>
-                      <option value="response">Response</option>
-                      <option value="callback">Schedule callback</option>
-                      <option value="disposition">Disposition</option>
-                      <option value="handoff">Handoff</option>
-                    </select>
-
-                    <label htmlFor="rep-outcome">Outcome</label>
-                    <input
-                      id="rep-outcome"
-                      value={outcome}
-                      onChange={(event) => setOutcome(event.target.value)}
-                      maxLength={100}
-                    />
-
-                    <label htmlFor="rep-channel">Contact channel</label>
-                    <select
-                      id="rep-channel"
-                      value={channel}
-                      onChange={(event) => setChannel(event.target.value)}
-                    >
-                      <option value="phone">Phone</option>
-                      <option value="email">Email</option>
-                      <option value="in_person">In person</option>
-                      <option value="approved_other">Other approved channel</option>
-                    </select>
-
-                    <label htmlFor="rep-occurred-at">Action date and time</label>
-                    <input
-                      id="rep-occurred-at"
-                      type="datetime-local"
-                      value={occurredAt}
-                      onChange={(event) => setOccurredAt(event.target.value)}
-                    />
-
-                    {actionType === 'callback' && (
-                      <>
-                        <label htmlFor="rep-callback-at">Committed callback date and time</label>
-                        <input
-                          id="rep-callback-at"
-                          type="datetime-local"
-                          value={callbackAt}
-                          onChange={(event) => setCallbackAt(event.target.value)}
-                        />
-                      </>
-                    )}
-
-                    {actionType === 'disposition' && (
-                      <>
-                        <label htmlFor="rep-disposition">Disposition</label>
-                        <input
-                          id="rep-disposition"
-                          value={disposition}
-                          onChange={(event) => setDisposition(event.target.value)}
-                          maxLength={100}
-                          placeholder="Enter disposition"
-                        />
-                      </>
-                    )}
-
-                    {actionType === 'response' && (
-                      <>
-                        <label htmlFor="rep-qualifies">Does this qualify as a response?</label>
-                        <select
-                          id="rep-qualifies"
-                          value={qualifiesAsResponse}
-                          onChange={(event) => setQualifiesAsResponse(event.target.value)}
-                        >
-                          <option value="true">Yes — qualifying human response</option>
-                          <option value="false">No — does not qualify</option>
-                        </select>
-                        {qualifiesAsResponse === 'true' && (
-                          <>
-                            <label htmlFor="rep-response-callback-at">
-                              Schedule a follow-up callback (optional)
-                            </label>
-                            <input
-                              id="rep-response-callback-at"
-                              type="datetime-local"
-                              value={callbackAt}
-                              onChange={(event) => setCallbackAt(event.target.value)}
-                            />
-                          </>
-                        )}
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={saveAction}
-                      disabled={
-                        loading ||
-                        !outcome.trim() ||
-                        !channel.trim() ||
-                        !occurredAt ||
-                        (actionType === 'callback' && !callbackAt) ||
-                        (actionType === 'disposition' && !disposition.trim())
-                      }
-                    >
-                      {loading ? 'Saving…' : 'Save action'}
-                    </button>
-                    <p className="muted-text">
-                      A save uses the displayed obligation version. If another update
-                      has changed it, the server will reject this save and require a refresh.
-                    </p>
-                  </div>
-                ) : (
-                  <p className="muted-text" role="status">
-                    {selected.obligation.status === 'held'
-                      ? 'This obligation is on hold. No representative action can be recorded until an authorized user releases the hold.'
-                      : `This obligation is ${selected.obligation.status}. No further actions can be recorded.`}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
-export default RepWorkspace
-</file>
-
 <file path="repomix-p02-fresh.xml.sha256">
 859500bce4391741250131e057e7288f81716d9f3a9d445e4d6696e8023605fc *repomix-p02-fresh.xml
-</file>
-
-<file path="repomix-p04-entry.xml.sha256">
-594b23d6aadba5b1c894aa3141abe78bd2a04141c758851f864d2f7dbdffb4f9 *repomix-p04-entry.xml
-</file>
-
-<file path="repomix-p04-validation.xml.sha256">
-b8140931cdb0c714a9c2e919da651773090dea616cb254c717a34e9bc1441786 *repomix-p04-validation.xml
 </file>
 
 <file path="backend/app/agents/__init__.py">
@@ -2941,6 +635,305 @@ def get_lead(
         db=db,
         user=user,
         lead_id=lead_id,
+    )
+</file>
+
+<file path="backend/app/api/routes/v1/rep.py">
+from datetime import datetime, timezone
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models.actions import ActionEvent
+from app.db.models.identity import AppUser
+from app.db.models.leads import ScopedLead
+from app.db.models.obligations import Obligation
+from app.db.models.runs import WorkflowRun
+from app.db.session import get_db
+from app.models.p04_api import (
+    P04ActionCreateRequest,
+    P04ActionResponse,
+    P04LeadContextResponse,
+    P04LeadDetailResponse,
+    P04QueueItemResponse,
+)
+from app.security.authentication import get_current_user
+from app.services.p04_action_service import P04ActionService
+
+
+router = APIRouter(
+    prefix="/api/v1/rep",
+    tags=["P04 - Representative Workspace"],
+)
+
+ACTIVE_STATUSES = ("pending", "assigned", "in_progress")
+VISIBLE_STATUSES = (*ACTIVE_STATUSES, "held")
+
+
+def require_rep(user: AppUser):
+    if user.role != "rep" or user.team_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="This workspace is available to assigned representatives.",
+        )
+
+
+def latest_run_id_for_lead(lead_id):
+    return (
+        select(WorkflowRun.id)
+        .where(WorkflowRun.lead_id == lead_id)
+        .order_by(
+            WorkflowRun.created_at.desc(),
+            WorkflowRun.id.desc(),
+        )
+        .limit(1)
+        .correlate_except(WorkflowRun)
+        .scalar_subquery()
+    )
+
+
+def build_queue_item(
+    obligation: Obligation,
+    lead: ScopedLead,
+) -> P04QueueItemResponse:
+    now = datetime.now(timezone.utc)
+
+    if now > obligation.due_at:
+        due_state = "overdue"
+    elif now == obligation.due_at:
+        due_state = "due"
+    else:
+        due_state = "upcoming"
+
+    return P04QueueItemResponse(
+        obligation_id=str(obligation.id),
+        lead_id=str(lead.id),
+        external_lead_id=lead.lead_id,
+        kind=obligation.kind,
+        status=obligation.status,
+        due_at=obligation.due_at,
+        due_state=due_state,
+        row_version=obligation.row_version,
+    )
+
+
+def build_action_response(event: ActionEvent) -> P04ActionResponse:
+    return P04ActionResponse(
+        action_event_id=str(event.id),
+        obligation_id=str(event.obligation_id),
+        callback_obligation_id=event.evidence.get(
+            "callback_obligation_id"
+        ),
+        action_type=event.action_type,
+        outcome=event.outcome,
+        channel=event.channel,
+        occurred_at=event.occurred_at,
+        recorded_at=event.recorded_at,
+        row_version=int(
+            event.evidence.get("row_version_after", 1)
+        ),
+    )
+
+
+@router.get(
+    "/queue",
+    response_model=list[P04QueueItemResponse],
+)
+def get_rep_queue(
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    """Return eligible active and held obligations assigned to this representative."""
+
+    require_rep(user)
+
+    latest_run_id = latest_run_id_for_lead(ScopedLead.id)
+
+    statement = (
+        select(Obligation, ScopedLead)
+        .join(
+            ScopedLead,
+            (ScopedLead.id == Obligation.lead_id)
+            & (
+                ScopedLead.organization_id
+                == Obligation.organization_id
+            )
+            & (ScopedLead.team_id == Obligation.team_id),
+        )
+        .join(
+            WorkflowRun,
+            WorkflowRun.id == latest_run_id,
+        )
+        .where(
+            Obligation.organization_id == user.organization_id,
+            Obligation.team_id == user.team_id,
+            Obligation.assigned_user_id == user.id,
+            Obligation.status.in_(VISIBLE_STATUSES),
+            ScopedLead.identity_status == "accepted",
+            WorkflowRun.organization_id == user.organization_id,
+            WorkflowRun.team_id == user.team_id,
+            WorkflowRun.eligible.is_(True),
+        )
+        .order_by(Obligation.due_at.asc(), Obligation.created_at.asc())
+    )
+
+    rows = db.execute(statement).all()
+
+    return [
+        build_queue_item(obligation, lead)
+        for obligation, lead in rows
+    ]
+
+
+@router.get(
+    "/leads/{lead_id}",
+    response_model=P04LeadDetailResponse,
+)
+def get_rep_lead_detail(
+    lead_id: UUID,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    """Return assigned lead context, persisted decision and action history."""
+
+    require_rep(user)
+
+    lead = db.scalar(
+        select(ScopedLead).where(
+            ScopedLead.id == lead_id,
+            ScopedLead.organization_id == user.organization_id,
+            ScopedLead.team_id == user.team_id,
+            ScopedLead.identity_status == "accepted",
+        )
+    )
+
+    if lead is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Lead not found.",
+        )
+
+    run = db.scalar(
+        select(WorkflowRun)
+        .where(
+            WorkflowRun.lead_id == lead.id,
+            WorkflowRun.organization_id == user.organization_id,
+            WorkflowRun.team_id == user.team_id,
+        )
+        .order_by(
+            WorkflowRun.created_at.desc(),
+            WorkflowRun.id.desc(),
+        )
+        .limit(1)
+    )
+
+    if run is None or not run.eligible:
+        raise HTTPException(
+            status_code=404,
+            detail="Eligible lead decision not found.",
+        )
+
+    obligation = db.scalar(
+        select(Obligation)
+        .where(
+            Obligation.lead_id == lead.id,
+            Obligation.organization_id == user.organization_id,
+            Obligation.team_id == user.team_id,
+            Obligation.assigned_user_id == user.id,
+            Obligation.status.in_((*VISIBLE_STATUSES, "resolved")),
+        )
+        .order_by(
+            Obligation.status.notin_(ACTIVE_STATUSES),
+            Obligation.due_at.asc(),
+        )
+        .limit(1)
+    )
+
+    if obligation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No active obligation is assigned to this representative.",
+        )
+
+    events = db.scalars(
+        select(ActionEvent)
+        .join(
+            Obligation,
+            (Obligation.id == ActionEvent.obligation_id)
+            & (
+                Obligation.organization_id
+                == ActionEvent.organization_id
+            )
+            & (Obligation.team_id == ActionEvent.team_id),
+        )
+        .where(
+            Obligation.lead_id == lead.id,
+            ActionEvent.organization_id == user.organization_id,
+            ActionEvent.team_id == user.team_id,
+        )
+        .order_by(
+            ActionEvent.occurred_at.asc(),
+            ActionEvent.recorded_at.asc(),
+        )
+    ).all()
+
+    return P04LeadDetailResponse(
+        lead_id=str(lead.id),
+        external_lead_id=lead.lead_id,
+        organization_id=str(lead.organization_id),
+        team_id=str(lead.team_id),
+        lead_context=P04LeadContextResponse(
+            external_lead_id=lead.lead_id,
+            source=lead.source,
+            stage=lead.stage,
+            declared_need=lead.declared_need,
+            last_contact_at=lead.last_contact_at,
+            contact_available=lead.contact_available,
+            pending_follow_up=lead.pending_follow_up,
+            follow_up_due_at=lead.follow_up_due_at,
+            received_at=lead.received_at,
+            source_occurred_at=lead.source_occurred_at,
+        ),
+        eligibility={
+            "eligible": run.eligible,
+            "reason_codes": run.reason_codes,
+            "input_snapshot": run.input_snapshot,
+        },
+        recommendation={
+            "action": run.recommendation,
+            "score": float(run.score),
+            "reason_codes": run.reason_codes,
+            "decision_snapshot": run.decision_snapshot,
+        },
+        obligation=build_queue_item(obligation, lead),
+        action_history=[
+            build_action_response(event)
+            for event in events
+        ],
+    )
+
+
+@router.post(
+    "/obligations/{obligation_id}/actions",
+    response_model=P04ActionResponse,
+)
+def record_rep_action(
+    obligation_id: UUID,
+    request: P04ActionCreateRequest,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    """Record a representative action with version and assignment checks."""
+
+    require_rep(user)
+
+    return P04ActionService.record(
+        db=db,
+        user=user,
+        obligation_id=obligation_id,
+        request=request,
     )
 </file>
 
@@ -4311,6 +2304,159 @@ class P03ObligationResolutionResponse(BaseModel):
     row_version: int
 </file>
 
+<file path="backend/app/models/p04_api.py">
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+
+class P04ActionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_type: Literal[
+        "attempt",
+        "response",
+        "callback",
+        "disposition",
+        "handoff",
+    ]
+    outcome: str = Field(min_length=1, max_length=100)
+    channel: str = Field(min_length=1, max_length=50)
+    occurred_at: datetime
+    expected_row_version: int = Field(ge=1)
+    idempotency_key: str = Field(min_length=1, max_length=150)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    callback_at: datetime | None = None
+    disposition: str | None = Field(default=None, max_length=100)
+    qualifies_as_response: bool | None = None
+
+    @field_validator("occurred_at", "callback_at")
+    @classmethod
+    def timestamps_must_be_timezone_aware(cls, value):
+        if value is not None and (
+            value.tzinfo is None or value.utcoffset() is None
+        ):
+            raise ValueError("Timestamp must include a timezone.")
+        return value
+
+    @field_validator("outcome", "channel", "idempotency_key")
+    @classmethod
+    def values_must_not_be_blank(cls, value):
+        if not value.strip():
+            raise ValueError("Value must not be blank.")
+        return value
+
+    @field_validator("disposition")
+    @classmethod
+    def disposition_must_not_be_blank(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("Disposition must not be blank.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_action_fields(self):
+        if self.action_type == "callback" and self.callback_at is None:
+            raise ValueError("callback_at is required for callback actions.")
+
+        if (
+            self.action_type not in ("callback", "response")
+            and self.callback_at is not None
+        ):
+            raise ValueError(
+                "callback_at is only valid for callback or response actions."
+            )
+
+        if (
+            self.action_type == "response"
+            and self.callback_at is not None
+            and self.qualifies_as_response is not True
+        ):
+            raise ValueError(
+                "A callback may only be scheduled with a qualifying response."
+            )
+
+        if self.action_type == "disposition" and self.disposition is None:
+            raise ValueError("disposition is required for disposition actions.")
+
+        if self.action_type != "disposition" and self.disposition is not None:
+            raise ValueError("disposition is only valid for disposition actions.")
+
+        if self.action_type == "response" and self.qualifies_as_response is None:
+            raise ValueError(
+                "qualifies_as_response must be explicitly supplied for response actions."
+            )
+
+        if self.action_type != "response" and self.qualifies_as_response is not None:
+            raise ValueError(
+                "qualifies_as_response is only valid for response actions."
+            )
+
+        return self
+
+
+class P04ActionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_event_id: str
+    obligation_id: str
+    callback_obligation_id: str | None = None
+    action_type: str
+    outcome: str
+    channel: str | None
+    occurred_at: datetime
+    recorded_at: datetime
+    row_version: int
+
+
+class P04QueueItemResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    obligation_id: str
+    lead_id: str
+    external_lead_id: str
+    kind: str
+    status: str
+    due_at: datetime
+    due_state: str
+    row_version: int
+
+
+class P04LeadContextResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    external_lead_id: str
+    source: str
+    stage: str
+    declared_need: str | None
+    last_contact_at: datetime | None
+    contact_available: bool
+    pending_follow_up: bool
+    follow_up_due_at: datetime | None
+    received_at: datetime
+    source_occurred_at: datetime | None
+
+
+class P04LeadDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lead_id: str
+    external_lead_id: str
+    organization_id: str
+    team_id: str
+    lead_context: P04LeadContextResponse
+    eligibility: dict[str, Any]
+    recommendation: dict[str, Any]
+    obligation: P04QueueItemResponse
+    action_history: list[P04ActionResponse]
+</file>
+
 <file path="backend/app/rules/__init__.py">
 
 </file>
@@ -4615,7 +2761,7 @@ class CallbackObligationService:
             or committed_at.utcoffset() is None
         ):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="committed_callback_at must include a timezone.",
             )
 
@@ -5259,7 +3405,7 @@ class ObligationResolutionService:
 
         if resolved_at.tzinfo is None or resolved_at.utcoffset() is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="resolved_at must include a timezone.",
             )
 
@@ -5459,7 +3605,7 @@ class ObligationService:
             or request.due_at.utcoffset() is None
         ):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="due_at must include a timezone.",
             )
 
@@ -5635,6 +3781,358 @@ class ObligationService:
             )
 
         return ObligationService._response(obligation)
+</file>
+
+<file path="backend/app/services/p04_action_service.py">
+import hashlib
+import json
+from datetime import datetime, timezone
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.db.models.actions import ActionEvent
+from app.db.models.leads import ScopedLead
+from app.db.models.obligations import Obligation
+from app.models.p04_api import (
+    P04ActionCreateRequest,
+    P04ActionResponse,
+)
+from app.services.response_deadline_service import (
+    build_callback_obligation,
+)
+from app.services.obligation_deadline_service import get_deadline_state
+from app.db.models.audits import AuditEvent
+
+
+class P04ActionService:
+    ACTIVE_STATUSES = {"pending", "assigned", "in_progress"}
+
+    @staticmethod
+    def _fingerprint(request: P04ActionCreateRequest) -> str:
+        payload = request.model_dump(mode="json")
+        payload.pop("idempotency_key", None)
+
+        canonical = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _find_existing(db: Session, user, idempotency_key: str):
+        return db.scalar(
+            select(ActionEvent).where(
+                ActionEvent.organization_id == user.organization_id,
+                ActionEvent.actor_id == user.id,
+                ActionEvent.idempotency_key == idempotency_key,
+            )
+        )
+
+    @classmethod
+    def _existing_response(
+        cls,
+        event: ActionEvent,
+        obligation_id: UUID,
+        fingerprint: str,
+    ) -> P04ActionResponse:
+        if (
+            event.obligation_id != obligation_id
+            or event.evidence.get("request_fingerprint") != fingerprint
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency key was already used for a different action.",
+            )
+
+        return P04ActionResponse(
+            action_event_id=str(event.id),
+            obligation_id=str(event.obligation_id),
+            callback_obligation_id=event.evidence.get(
+                "callback_obligation_id"
+            ),
+            action_type=event.action_type,
+            outcome=event.outcome,
+            channel=event.channel,
+            occurred_at=event.occurred_at,
+            recorded_at=event.recorded_at,
+            row_version=int(event.evidence["row_version_after"]),
+        )
+
+    @classmethod
+    def record(
+        cls,
+        db: Session,
+        user,
+        obligation_id: UUID,
+        request: P04ActionCreateRequest,
+    ) -> P04ActionResponse:
+        if user.role != "rep":
+            raise HTTPException(
+                status_code=403,
+                detail="Only representatives can record rep actions.",
+            )
+
+        fingerprint = cls._fingerprint(request)
+
+        try:
+            obligation = db.scalar(
+                select(Obligation)
+                .where(
+                    Obligation.id == obligation_id,
+                    Obligation.organization_id == user.organization_id,
+                )
+                .with_for_update()
+            )
+
+            if (
+                obligation is None
+                or obligation.team_id != user.team_id
+                or obligation.assigned_user_id != user.id
+            ):
+                raise HTTPException(
+                    status_code=404,
+                    detail="Obligation not found.",
+                )
+
+            # Recheck after acquiring the obligation lock. This allows
+            # a concurrent retry to return the committed original event.
+            existing = cls._find_existing(
+                db,
+                user,
+                request.idempotency_key,
+            )
+            if existing is not None:
+                db.rollback()
+                return cls._existing_response(
+                    existing,
+                    obligation_id,
+                    fingerprint,
+                )
+
+            if obligation.status not in cls.ACTIVE_STATUSES:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Obligation is not available for further actions.",
+                )
+
+            if obligation.row_version != request.expected_row_version:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "STALE_UPDATE",
+                        "message": "The obligation changed. Refresh before retrying.",
+                        "expected_row_version": request.expected_row_version,
+                        "current_row_version": obligation.row_version,
+                    },
+                )
+
+            now = datetime.now(timezone.utc)
+            before_status = obligation.status
+            before_version = obligation.row_version
+
+            callback_obligation = None
+
+            if request.action_type == "attempt":
+                obligation.status = "in_progress"
+
+            response_deadline_state = None
+
+            if (
+                request.action_type == "response"
+                and request.qualifies_as_response is True
+            ):
+                obligation.resolved_at = request.occurred_at
+                response_deadline_state = get_deadline_state(
+                    obligation=obligation,
+                    as_of=request.occurred_at,
+                )
+                obligation.status = "resolved"
+
+            if (
+                request.action_type == "callback"
+                or (
+                    request.action_type == "response"
+                    and request.callback_at is not None
+                )
+            ):
+                # Serialize callback sequence allocation for this lead.
+                lead = db.scalar(
+                    select(ScopedLead)
+                    .where(
+                        ScopedLead.id == obligation.lead_id,
+                        ScopedLead.organization_id == obligation.organization_id,
+                        ScopedLead.team_id == obligation.team_id,
+                    )
+                    .with_for_update()
+                )
+
+                if lead is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Lead not found.",
+                    )
+
+                latest_sequence = db.scalar(
+                    select(func.max(Obligation.logical_sequence)).where(
+                        Obligation.organization_id == obligation.organization_id,
+                        Obligation.lead_id == obligation.lead_id,
+                        Obligation.kind == "callback",
+                    )
+                )
+
+                next_sequence = (latest_sequence or 0) + 1
+
+                callback_obligation = build_callback_obligation(
+                    organization_id=obligation.organization_id,
+                    team_id=obligation.team_id,
+                    lead_id=obligation.lead_id,
+                    committed_callback_at=request.callback_at,
+                    logical_sequence=next_sequence,
+                )
+                callback_obligation.assigned_user_id = user.id
+                callback_obligation.created_at = now
+                callback_obligation.updated_at = now
+
+                db.add(callback_obligation)
+                db.flush()
+
+            obligation.row_version += 1
+            obligation.updated_at = now
+
+            evidence = dict(request.evidence)
+            evidence.update(
+                {
+                    "request_fingerprint": fingerprint,
+                    "row_version_before": before_version,
+                    "row_version_after": obligation.row_version,
+                    "status_before": before_status,
+                    "status_after": obligation.status,
+                    "recorded_outcome": request.outcome,
+                }
+            )
+
+            if request.disposition is not None:
+                evidence["disposition"] = request.disposition
+
+            if request.action_type == "response":
+                evidence["qualifies_as_response"] = (
+                    request.qualifies_as_response
+                )
+                evidence["deadline_state"] = response_deadline_state
+
+            if callback_obligation is not None:
+                evidence["callback_obligation_id"] = str(
+                    callback_obligation.id
+                )
+                evidence["callback_due_at"] = (
+                    callback_obligation.due_at.isoformat()
+                )
+                evidence["callback_logical_sequence"] = (
+                    callback_obligation.logical_sequence
+                )
+
+            event = ActionEvent(
+                organization_id=obligation.organization_id,
+                team_id=obligation.team_id,
+                actor_id=user.id,
+                obligation_id=obligation.id,
+                action_type=request.action_type,
+                outcome=request.outcome,
+                channel=request.channel,
+                evidence=evidence,
+                idempotency_key=request.idempotency_key,
+                occurred_at=request.occurred_at,
+            )
+
+            db.add(event)
+            db.flush()
+
+            if response_deadline_state is not None:
+                db.add(
+                    AuditEvent(
+                        organization_id=obligation.organization_id,
+                        team_id=obligation.team_id,
+                        actor_id=user.id,
+                        action="obligation.resolved",
+                        entity_type="obligation",
+                        entity_id=str(obligation.id),
+                        before_snapshot={
+                            "status": before_status,
+                            "due_at": obligation.due_at.isoformat(),
+                            "resolved_at": None,
+                            "row_version": before_version,
+                        },
+                        after_snapshot={
+                            "status": obligation.status,
+                            "due_at": obligation.due_at.isoformat(),
+                            "resolved_at": obligation.resolved_at.isoformat(),
+                            "deadline_state": response_deadline_state,
+                            "calendar_id": obligation.calendar_id,
+                            "calendar_version": obligation.calendar_version,
+                            "policy_id": obligation.policy_id,
+                            "policy_version": obligation.policy_version,
+                            "row_version": obligation.row_version,
+                        },
+                        evidence={
+                            "operation": "p04_qualified_response",
+                            "deadline_state": response_deadline_state,
+                            "resolved_at": obligation.resolved_at.isoformat(),
+                            "action_event_id": str(event.id),
+                        },
+                        correlation_id=str(obligation.id),
+                        idempotency_key=None,
+                        occurred_at=now,
+                    )
+                )
+
+            db.flush()
+            db.commit()
+            db.refresh(event)
+
+            return P04ActionResponse(
+                action_event_id=str(event.id),
+                obligation_id=str(obligation.id),
+                callback_obligation_id=(
+                    str(callback_obligation.id)
+                    if callback_obligation is not None
+                    else None
+                ),
+                action_type=event.action_type,
+                outcome=event.outcome,
+                channel=event.channel,
+                occurred_at=event.occurred_at,
+                recorded_at=event.recorded_at,
+                row_version=obligation.row_version,
+            )
+
+        except IntegrityError as exc:
+            db.rollback()
+
+            existing = cls._find_existing(
+                db,
+                user,
+                request.idempotency_key,
+            )
+            if existing is not None:
+                return cls._existing_response(
+                    existing,
+                    obligation_id,
+                    fingerprint,
+                )
+
+            raise HTTPException(
+                status_code=409,
+                detail="Action conflicts with an existing record. Refresh and retry.",
+            ) from exc
+
+        except Exception:
+            db.rollback()
+            raise
 </file>
 
 <file path="backend/app/services/response_deadline_service.py">
@@ -9522,6 +8020,917 @@ def test_identical_inputs_preserve_p02_explanation_and_decision():
     assert first.errors == second.errors == []
 </file>
 
+<file path="backend/tests/test_p04_actions.py">
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from app.db.models.actions import ActionEvent
+from app.db.models.audits import AuditEvent
+from app.db.models.identity import AppUser
+from app.db.models.obligations import Obligation
+from app.db.models.tenancy import Organization, Team
+from app.models.p01_api import (
+    P01LeadCreateRequest,
+    P01ObligationCreateRequest,
+)
+from app.models.p04_api import P04ActionCreateRequest
+from app.security.authentication import hash_access_token
+from app.services.obligation_service import ObligationService
+from app.services.p04_action_service import P04ActionService
+from app.services.persistence_service import PersistenceService
+
+
+def create_user(db, organization, team, username):
+    user = AppUser(
+        organization_id=organization.id,
+        team_id=team.id,
+        username=username,
+        role="rep",
+        token_hash=hash_access_token(f"token-{username}"),
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+    return user
+
+
+def create_scope(db, name, slug):
+    organization = Organization(name=name, slug=slug)
+    db.add(organization)
+    db.flush()
+
+    team = Team(
+        organization_id=organization.id,
+        name=f"{name} Team",
+    )
+    db.add(team)
+    db.flush()
+    return organization, team
+
+
+def create_assigned_obligation(db, user, suffix):
+    lead_request = P01LeadCreateRequest(
+        lead_id=f"P04-LEAD-{suffix}",
+        source="p04_test",
+        declared_need="P04 test lead",
+        stage="new",
+        contact_available=True,
+        pending_follow_up=False,
+        idempotency_key=f"p04-lead-{suffix}",
+    )
+    lead = PersistenceService.create_lead(
+        db=db,
+        user=user,
+        request=lead_request,
+    )
+
+    obligation_request = P01ObligationCreateRequest(
+        lead_id=lead.lead_id,
+        kind="initial",
+        logical_sequence=1,
+        due_at=datetime.now(timezone.utc) + timedelta(hours=2),
+        calendar_id="P04-TEST-CALENDAR",
+        policy_version="P04-TEST-POLICY-1",
+        idempotency_key=f"p04-obligation-{suffix}",
+    )
+    created = ObligationService.create(
+        db,
+        user,
+        obligation_request,
+    )
+
+    obligation = db.scalar(
+        select(Obligation).where(Obligation.id == created.obligation_id)
+    )
+    obligation.assigned_user_id = user.id
+    db.commit()
+    return lead, obligation
+
+
+def action_request(
+    *,
+    action_type="attempt",
+    idempotency_key="p04-action-1",
+    expected_row_version=1,
+    callback_at=None,
+    qualifies_as_response=None,
+    disposition=None,
+):
+    return P04ActionCreateRequest(
+        action_type=action_type,
+        outcome="connected",
+        channel="phone",
+        occurred_at=datetime.now(timezone.utc),
+        expected_row_version=expected_row_version,
+        idempotency_key=idempotency_key,
+        callback_at=callback_at,
+        qualifies_as_response=qualifies_as_response,
+        disposition=disposition,
+    )
+
+
+def test_attempt_records_event_and_increments_version(p01_db_session):
+    organization, team = create_scope(
+        p01_db_session, "P04 Attempt Org", "p04-attempt-org"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-attempt-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "ATTEMPT"
+    )
+
+    result = P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        action_request(),
+    )
+
+    assert result.action_type == "attempt"
+    assert result.row_version == 2
+
+    saved = p01_db_session.get(Obligation, obligation.id)
+    assert saved.status == "in_progress"
+    assert saved.row_version == 2
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-action-1"
+        )
+    )
+    assert event is not None
+    assert event.actor_id == user.id
+    assert event.obligation_id == obligation.id
+    assert event.evidence["row_version_before"] == 1
+    assert event.evidence["row_version_after"] == 2
+
+
+def test_stale_action_is_rejected_without_event(p01_db_session):
+    organization, team = create_scope(
+        p01_db_session, "P04 Stale Org", "p04-stale-org"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-stale-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "STALE"
+    )
+
+    P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        action_request(idempotency_key="p04-first-action"),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        P04ActionService.record(
+            p01_db_session,
+            user,
+            obligation.id,
+            action_request(
+                idempotency_key="p04-stale-action",
+                expected_row_version=1,
+            ),
+        )
+
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "STALE_UPDATE"
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-stale-action"
+        )
+    )
+    assert event is None
+
+
+def test_callback_creates_distinct_obligation_and_linked_event(
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Callback Org", "p04-callback-org"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-callback-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "CALLBACK"
+    )
+    callback_at = datetime.now(timezone.utc) + timedelta(hours=3)
+
+    result = P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        action_request(
+            action_type="callback",
+            idempotency_key="p04-callback-action",
+            callback_at=callback_at,
+        ),
+    )
+
+    assert result.callback_obligation_id is not None
+
+    callback = p01_db_session.get(
+        Obligation,
+        result.callback_obligation_id,
+    )
+    assert callback is not None
+    assert callback.id != obligation.id
+    assert callback.kind == "callback"
+    assert callback.due_at == callback_at
+    assert callback.assigned_user_id == user.id
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-callback-action"
+        )
+    )
+    assert event is not None
+    assert event.obligation_id == obligation.id
+    assert event.evidence["callback_obligation_id"] == str(callback.id)
+
+
+def test_identical_action_retry_returns_original_event(p01_db_session):
+    organization, team = create_scope(
+        p01_db_session, "P04 Retry Org", "p04-retry-org"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-retry-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "RETRY"
+    )
+    request = action_request(idempotency_key="p04-retry-action")
+
+    first = P04ActionService.record(
+        p01_db_session, user, obligation.id, request
+    )
+    second = P04ActionService.record(
+        p01_db_session, user, obligation.id, request
+    )
+
+    assert second.action_event_id == first.action_event_id
+    assert second.row_version == first.row_version
+
+    events = p01_db_session.scalars(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-retry-action"
+        )
+    ).all()
+    assert len(events) == 1
+
+
+def test_same_team_but_unassigned_rep_cannot_record_action(
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Assignment Org", "p04-assignment-org"
+    )
+    assigned_rep = create_user(
+        p01_db_session, organization, team, "p04-assigned-rep"
+    )
+    other_rep = create_user(
+        p01_db_session, organization, team, "p04-other-rep"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, assigned_rep, "ASSIGNMENT"
+    )
+
+    with pytest.raises(HTTPException) as error:
+        P04ActionService.record(
+            p01_db_session,
+            other_rep,
+            obligation.id,
+            action_request(idempotency_key="p04-forbidden-action"),
+        )
+
+    assert error.value.status_code == 404
+
+    saved = p01_db_session.get(Obligation, obligation.id)
+    assert saved.row_version == 1
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-forbidden-action"
+        )
+    )
+    assert event is None
+
+
+
+def test_qualified_response_resolves_obligation_and_audits_atomically(
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Qualified Response Org", "p04-qualified-response"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-qualified-response-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "QUALIFIED-RESPONSE"
+    )
+
+    result = P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        action_request(
+            action_type="response",
+            idempotency_key="p04-qualified-response-action",
+            qualifies_as_response=True,
+        ),
+    )
+
+    saved = p01_db_session.get(Obligation, obligation.id)
+    assert saved.status == "resolved"
+    assert saved.resolved_at is not None
+    assert saved.row_version == 2
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-qualified-response-action"
+        )
+    )
+    assert event is not None
+    assert event.evidence["qualifies_as_response"] is True
+    assert event.evidence["deadline_state"] == "on_time"
+
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == str(obligation.id),
+            AuditEvent.action == "obligation.resolved",
+        )
+    )
+    assert audit is not None
+    assert audit.evidence["operation"] == "p04_qualified_response"
+    assert audit.evidence["action_event_id"] == str(event.id)
+    assert result.row_version == 2
+
+
+def test_non_qualified_response_records_event_without_resolution(
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Nonqualified Response Org", "p04-nonqualified"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-nonqualified-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "NONQUALIFIED-RESPONSE"
+    )
+
+    P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        action_request(
+            action_type="response",
+            idempotency_key="p04-nonqualified-response-action",
+            qualifies_as_response=False,
+        ),
+    )
+
+    saved = p01_db_session.get(Obligation, obligation.id)
+    assert saved.status == "pending"
+    assert saved.resolved_at is None
+    assert saved.row_version == 2
+
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-nonqualified-response-action"
+        )
+    )
+    assert event is not None
+    assert event.evidence["qualifies_as_response"] is False
+    assert event.evidence["deadline_state"] is None
+
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == str(obligation.id),
+            AuditEvent.action == "obligation.resolved",
+        )
+    )
+    assert audit is None
+
+
+def test_qualified_response_can_schedule_separate_callback_atomically(
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Response Callback Org", "p04-response-callback"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-response-callback-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "RESPONSE-CALLBACK"
+    )
+    response_at = datetime(2026, 11, 23, 9, 18, tzinfo=timezone.utc)
+    callback_at = datetime(2026, 11, 23, 11, 30, tzinfo=timezone.utc)
+
+    request = P04ActionCreateRequest(
+        action_type="response",
+        outcome="connected",
+        channel="phone",
+        occurred_at=response_at,
+        expected_row_version=1,
+        idempotency_key="p04-response-with-callback",
+        qualifies_as_response=True,
+        callback_at=callback_at,
+    )
+
+    result = P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        request,
+    )
+
+    original = p01_db_session.get(Obligation, obligation.id)
+    callback = p01_db_session.get(
+        Obligation,
+        result.callback_obligation_id,
+    )
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-response-with-callback"
+        )
+    )
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == str(obligation.id),
+            AuditEvent.action == "obligation.resolved",
+        )
+    )
+
+    assert original.status == "resolved"
+    assert original.row_version == 2
+    assert callback is not None
+    assert callback.id != original.id
+    assert callback.kind == "callback"
+    assert callback.assigned_user_id == user.id
+    assert callback.due_at == callback_at
+    assert result.callback_obligation_id == str(callback.id)
+    assert event is not None
+    assert event.action_type == "response"
+    assert event.evidence["qualifies_as_response"] is True
+    assert event.evidence["callback_obligation_id"] == str(callback.id)
+    assert event.evidence["callback_due_at"] == callback_at.isoformat()
+    assert audit is not None
+    assert audit.evidence["action_event_id"] == str(event.id)
+
+
+def test_handoff_records_event_without_reassigning_obligation(p01_db_session):
+    organization, team = create_scope(
+        p01_db_session, "P04 Handoff Org", "p04-handoff"
+    )
+    user = create_user(
+        p01_db_session, organization, team, "p04-handoff-user"
+    )
+    _, obligation = create_assigned_obligation(
+        p01_db_session, user, "HANDOFF"
+    )
+
+    request = action_request(
+        action_type="handoff",
+        idempotency_key="p04-handoff-record",
+    )
+    result = P04ActionService.record(
+        p01_db_session,
+        user,
+        obligation.id,
+        request,
+    )
+
+    p01_db_session.refresh(obligation)
+    event = p01_db_session.scalar(
+        select(ActionEvent).where(
+            ActionEvent.idempotency_key == "p04-handoff-record"
+        )
+    )
+
+    assert result.action_type == "handoff"
+    assert event is not None
+    assert event.action_type == "handoff"
+    assert obligation.assigned_user_id == user.id
+    assert obligation.status == "pending"
+    assert obligation.row_version == 2
+    assert result.callback_obligation_id is None
+</file>
+
+<file path="backend/tests/test_p04_rep_api.py">
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db.models.identity import AppUser
+from app.db.models.leads import ScopedLead
+from app.db.models.runs import WorkflowRun
+from app.db.session import get_db
+from app.db.models.tenancy import Organization, Team
+from app.main import app
+from app.models.p01_api import (
+    P01LeadCreateRequest,
+    P01ObligationCreateRequest,
+)
+from app.security.authentication import hash_access_token
+from app.services.obligation_service import ObligationService
+from app.services.persistence_service import PersistenceService
+from app.db.models.obligations import Obligation
+
+
+def create_scope(db, name):
+    organization = Organization(name=name, slug=name.lower().replace(" ", "-"))
+    db.add(organization)
+    db.flush()
+
+    team = Team(
+        organization_id=organization.id,
+        name=f"{name} Team",
+    )
+    db.add(team)
+    db.flush()
+    return organization, team
+
+
+def create_user(db, organization, team, username, role="rep"):
+    token = f"p04-api-token-{username}"
+    user = AppUser(
+        organization_id=organization.id,
+        team_id=team.id,
+        username=username,
+        role=role,
+        token_hash=hash_access_token(token),
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+    return user, token
+
+
+def create_lead_and_obligation(db, user, suffix, assigned=True):
+    lead_request = P01LeadCreateRequest(
+        lead_id=f"P04-API-{suffix}",
+        source="p04_api_test",
+        declared_need="API test requirement",
+        stage="new",
+        contact_available=True,
+        pending_follow_up=False,
+        idempotency_key=f"p04-api-lead-{suffix}",
+    )
+    created_lead = PersistenceService.create_lead(
+        db=db,
+        user=user,
+        request=lead_request,
+    )
+
+    lead = db.get(ScopedLead, created_lead.lead_id)
+    if lead is None:
+        raise AssertionError("Created lead was not persisted.")
+
+    obligation_request = P01ObligationCreateRequest(
+        lead_id=lead.id,
+        kind="initial",
+        logical_sequence=1,
+        due_at=datetime.now(timezone.utc) + timedelta(hours=2),
+        calendar_id="P04-API-CALENDAR",
+        policy_version="P04-API-POLICY-1",
+        idempotency_key=f"p04-api-obligation-{suffix}",
+    )
+    created_obligation = ObligationService.create(
+        db,
+        user,
+        obligation_request,
+    )
+
+    obligation = db.get(Obligation, created_obligation.obligation_id)
+    if assigned:
+        obligation.assigned_user_id = user.id
+
+    db.flush()
+    return lead, obligation
+
+
+def create_workflow_run(db, lead, eligible=True):
+    run = WorkflowRun(
+        organization_id=lead.organization_id,
+        team_id=lead.team_id,
+        lead_id=lead.id,
+        as_of=datetime.now(timezone.utc),
+        engine_version="p04-api-test-engine",
+        policy_version="p04-api-test-policy",
+        eligible=eligible,
+        recommendation="FOLLOW_UP_NOW",
+        score=75,
+        reason_codes=[] if eligible else ["OUTREACH_SUPPRESSED"],
+        input_snapshot={"test": True},
+        decision_snapshot={"recommendation": "FOLLOW_UP_NOW"},
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+@pytest.fixture
+def api_client(p01_db_session):
+    def override_get_db():
+        yield p01_db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_rep_queue_requires_authentication(api_client):
+    response = api_client.get("/api/v1/rep/queue")
+    assert response.status_code == 401
+
+
+def test_rep_queue_only_returns_assigned_eligible_obligations(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Queue API Org"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p04-queue-rep"
+    )
+
+    assigned_lead, assigned_obligation = create_lead_and_obligation(
+        p01_db_session, user, "ASSIGNED", assigned=True
+    )
+    create_workflow_run(p01_db_session, assigned_lead, eligible=True)
+
+    unassigned_lead, _ = create_lead_and_obligation(
+        p01_db_session, user, "UNASSIGNED", assigned=False
+    )
+    create_workflow_run(p01_db_session, unassigned_lead, eligible=True)
+
+    ineligible_lead, ineligible_obligation = create_lead_and_obligation(
+        p01_db_session, user, "INELIGIBLE", assigned=True
+    )
+    create_workflow_run(p01_db_session, ineligible_lead, eligible=False)
+
+    p01_db_session.commit()
+
+    response = api_client.get(
+        "/api/v1/rep/queue",
+        headers=auth(token),
+    )
+
+    assert response.status_code == 200
+    queue_items = response.json()
+    returned_ids = {item["obligation_id"] for item in queue_items}
+
+    assert str(assigned_obligation.id) in returned_ids
+    assigned_item = next(
+        item for item in queue_items
+        if item["obligation_id"] == str(assigned_obligation.id)
+    )
+    assert assigned_item["lead_id"] == str(assigned_lead.id)
+    assert assigned_item["external_lead_id"] == assigned_lead.lead_id
+    assert str(ineligible_obligation.id) not in returned_ids
+
+
+def test_rep_can_read_assigned_lead_detail(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Detail API Org"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p04-detail-rep"
+    )
+
+    lead, obligation = create_lead_and_obligation(
+        p01_db_session, user, "DETAIL", assigned=True
+    )
+    create_workflow_run(p01_db_session, lead, eligible=True)
+    p01_db_session.commit()
+
+    response = api_client.get(
+        f"/api/v1/rep/leads/{lead.id}",
+        headers=auth(token),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["lead_id"] == str(lead.id)
+    assert body["external_lead_id"] == lead.lead_id
+    assert body["eligibility"]["eligible"] is True
+
+    context = body["lead_context"]
+    assert context["external_lead_id"] == "P04-API-DETAIL"
+    assert context["source"] == "p04_api_test"
+    assert context["stage"] == "new"
+    assert context["declared_need"] == "API test requirement"
+    assert context["contact_available"] is True
+    assert context["pending_follow_up"] is False
+    assert context["received_at"] is not None
+
+    assert body["obligation"]["obligation_id"] == str(obligation.id)
+    assert body["action_history"] == []
+
+
+def test_rep_cannot_read_another_reps_unassigned_lead(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Assignment API Org"
+    )
+    owner, _ = create_user(
+        p01_db_session, organization, team, "p04-owner-rep"
+    )
+    other_rep, other_token = create_user(
+        p01_db_session, organization, team, "p04-other-rep"
+    )
+
+    lead, _ = create_lead_and_obligation(
+        p01_db_session, owner, "OTHER-OWNER", assigned=True
+    )
+    create_workflow_run(p01_db_session, lead, eligible=True)
+    p01_db_session.commit()
+
+    response = api_client.get(
+        f"/api/v1/rep/leads/{lead.id}",
+        headers=auth(other_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_non_rep_cannot_access_rep_queue(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Role API Org"
+    )
+    manager, token = create_user(
+        p01_db_session, organization, team, "p04-manager", role="manager"
+    )
+
+    response = api_client.get(
+        "/api/v1/rep/queue",
+        headers=auth(token),
+    )
+
+    assert response.status_code == 403
+
+
+def test_rep_lead_detail_returns_recorded_action_history(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Action History API Org"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p04-history-rep"
+    )
+
+    lead, obligation = create_lead_and_obligation(
+        p01_db_session, user, "HISTORY", assigned=True
+    )
+    create_workflow_run(p01_db_session, lead, eligible=True)
+    p01_db_session.commit()
+
+    action_response = api_client.post(
+        f"/api/v1/rep/obligations/{obligation.id}/actions",
+        headers=auth(token),
+        json={
+            "action_type": "attempt",
+            "outcome": "connected",
+            "channel": "phone",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "expected_row_version": 1,
+            "idempotency_key": "p04-history-attempt-1",
+            "evidence": {"test_reference": "history-check"},
+        },
+    )
+
+    assert action_response.status_code == 200
+    action_body = action_response.json()
+
+    detail_response = api_client.get(
+        f"/api/v1/rep/leads/{lead.id}",
+        headers=auth(token),
+    )
+
+    assert detail_response.status_code == 200
+    history = detail_response.json()["action_history"]
+
+    assert len(history) == 1
+    assert history[0]["action_event_id"] == action_body["action_event_id"]
+    assert history[0]["obligation_id"] == str(obligation.id)
+    assert history[0]["action_type"] == "attempt"
+    assert history[0]["outcome"] == "connected"
+
+    response_action = api_client.post(
+        f"/api/v1/rep/obligations/{obligation.id}/actions",
+        headers=auth(token),
+        json={
+            "action_type": "response",
+            "outcome": "qualified_response",
+            "channel": "phone",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "expected_row_version": 2,
+            "idempotency_key": "p04-history-qualified-response-1",
+            "qualifies_as_response": True,
+        },
+    )
+
+    assert response_action.status_code == 200
+
+    resolved_detail = api_client.get(
+        f"/api/v1/rep/leads/{lead.id}",
+        headers=auth(token),
+    )
+
+    assert resolved_detail.status_code == 200
+    resolved_body = resolved_detail.json()
+    assert resolved_body["obligation"]["status"] == "resolved"
+
+    resolved_history = resolved_body["action_history"]
+    assert len(resolved_history) == 2
+    assert resolved_history[1]["action_type"] == "response"
+    assert resolved_history[1]["outcome"] == "qualified_response"
+
+
+def test_held_obligation_is_visible_but_not_actionable(
+    api_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P04 Held Visibility Org"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p04-held-visibility"
+    )
+    lead, obligation = create_lead_and_obligation(
+        p01_db_session, user, "HELD-VISIBILITY", assigned=True
+    )
+    create_workflow_run(p01_db_session, lead, eligible=True)
+
+    obligation.status = "held"
+    p01_db_session.commit()
+
+    headers = auth(token)
+
+    queue_response = api_client.get(
+        "/api/v1/rep/queue",
+        headers=headers,
+    )
+    assert queue_response.status_code == 200
+    held_item = next(
+        item for item in queue_response.json()
+        if item["obligation_id"] == str(obligation.id)
+    )
+    assert held_item["status"] == "held"
+
+    detail_response = api_client.get(
+        f"/api/v1/rep/leads/{lead.id}",
+        headers=headers,
+    )
+    assert detail_response.status_code == 200
+    assert detail_response.json()["obligation"]["status"] == "held"
+
+    action_response = api_client.post(
+        f"/api/v1/rep/obligations/{obligation.id}/actions",
+        headers=headers,
+        json={
+            "action_type": "attempt",
+            "outcome": "attempted",
+            "channel": "phone",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "expected_row_version": obligation.row_version,
+            "idempotency_key": "p04-held-action-rejected",
+        },
+    )
+
+    assert action_response.status_code == 409
+    p01_db_session.refresh(obligation)
+    assert obligation.status == "held"
+    assert obligation.row_version == 1
+</file>
+
 <file path="backend/tests/test_response_deadline_service.py">
 from datetime import datetime
 from uuid import uuid4
@@ -10185,6 +9594,75 @@ Current migration: `b22c47ec36c7 (head)`.
 - **Final P03 reviewer/FDE acceptance:** PENDING.
 
 This document records local implementation and automated test evidence only. It does not claim customer approval or final phase acceptance.
+</file>
+
+<file path="docs/p04-validation.md">
+# APEX — P04 Representative Workspace Validation
+
+## Phase and tested source
+
+- Phase: P04 — Representative Workspace
+- Case: AA007
+- Domain: Sales Operations
+- Validation date: 2026-12-22
+- Git baseline: 7addbb2d7bab0c9e0780af63c775f192d3d3bf01
+- Baseline description: Accepted P03 merge commit.
+- P04 implementation state: Uncommitted working-tree changes were included in validation.
+- Formal P04 reviewer disposition: Pending.
+
+## Requirements and observed results
+
+| Requirement / check | Observed result | Evidence |
+|---|---|---|
+| Representative queue and lead context | Queue loaded successfully in the browser; lead detail and action history were exercised. | Manual P04 UI verification |
+| Record representative attempts | Attempt actions were recorded and visible in action history. | UI action history and database inspection |
+| Record qualifying response and callback | Qualifying response was recorded; callback was created as a separate obligation. | UI action history and callback queue |
+| Record callback action | Callback action was submitted and verified in the database. | UI action history and database inspection |
+| Prevent duplicate submissions | Single-submission verification produced exactly one matching database record. A synchronous in-flight guard was added to the UI save handler. | Frontend implementation and database verification |
+| Record handoff | Exactly one handoff event was found for the P04 UI verification outcome. | Database inspection |
+| Preserve assignment on handoff | Handoff actor and assigned user were both p02-local-test-rep; obligation remained in_progress. | Database inspection |
+| Authentication, role, organization/team scope and assignment | Automated tests verify authentication, rep-role restrictions, assigned-only queue access and cross-rep access denial. | `test_p04_rep_api.py` and `test_p04_actions.py` |
+| Held and inactive obligation protection | Held obligations are visible but not actionable; action service accepts only pending, assigned and in-progress statuses. | `test_held_obligation_is_visible_but_not_actionable`; `P04ActionService.record` |
+| Atomic version and conflict handling | Stale row versions return HTTP 409 with `STALE_UPDATE`; inactive obligations and idempotency conflicts return distinct HTTP 409 errors. | `test_stale_action_is_rejected_without_event`; `P04ActionService.record` |
+| Idempotency | Identical retries return the original event; conflicting key reuse returns HTTP 409. | `test_identical_action_retry_returns_original_event`; `P04ActionService.record` |
+| Backend regression | 150 passed, 0 warnings, 0 failures. | `python -m pytest -q backend/tests` |
+| Frontend TypeScript | Passed. | `npx tsc --noEmit` |
+| Frontend lint | Passed. | `npm run lint` |
+| Frontend production build | Passed; Vite built successfully. | `npm run build` |
+
+## Backend warning
+
+No warnings were reported in the final backend regression run. The deprecated HTTP 422 constant was replaced in four backend services.
+
+## Corrections and retesting
+
+- Updated representative action form styling to use the application theme.
+- Added a synchronous in-flight guard to prevent repeated action submissions while a save is in progress.
+- Rebuilt the frontend after these changes.
+- Re-ran frontend TypeScript, lint, and production build checks successfully.
+- Re-ran the complete backend test suite successfully: 150 passed.
+- Manually verified a handoff event and confirmed that it did not reassign the obligation.
+
+## Scope boundaries and outstanding decisions
+
+- Handoff records an action event; it does not reassign an obligation.
+- Assignment and reassignment remain outside P04 scope.
+- Approved contact-channel vocabulary is not documented in the repository. The API currently accepts any nonblank channel string. Customer/reviewer confirmation of the permitted channels and whether an explicit allowlist is required remain outstanding; no channel restrictions have been invented.
+- Formal reviewer disposition and phase closure are pending.
+
+## Evidence artifacts
+
+- P04 entry snapshot: `repomix-p04-entry.xml`
+- P04 entry snapshot checksum: `repomix-p04-entry.xml.sha256`
+- Fresh post-validation snapshot: `repomix-p04-validation.xml` (149 files; token count recorded in the Repomix generation summary).
+- SHA-256: recorded in `repomix-p04-validation.xml.sha256` (authoritative sidecar checksum).
+- Checksum verification: PASS (`sha256sum -c`).
+
+## Reviewer disposition
+
+- Reviewer: Pending
+- Disposition: Pending
+- Date: Pending
 </file>
 
 <file path="frontend/public/favicon.svg">
@@ -11090,6 +10568,514 @@ createRoot(document.getElementById('root')!).render(
 )
 </file>
 
+<file path="frontend/src/RepWorkspace.tsx">
+import { useCallback, useRef, useState } from 'react'
+
+type QueueItem = {
+  obligation_id: string
+  lead_id: string
+  external_lead_id: string
+  kind: string
+  status: string
+  due_at: string
+  due_state: string
+  row_version: number
+}
+
+type LeadDetail = {
+  lead_id: string
+  external_lead_id: string
+  lead_context: {
+    external_lead_id: string
+    source: string
+    stage: string
+    declared_need: string | null
+    last_contact_at: string | null
+    contact_available: boolean | null
+    pending_follow_up: boolean
+    follow_up_due_at: string | null
+    received_at: string
+    source_occurred_at: string | null
+  }
+  eligibility: {
+    eligible: boolean
+    reason_codes: string[]
+  }
+  recommendation: Record<string, unknown> | null
+  obligation: {
+    obligation_id: string
+    kind: string
+    status: string
+    due_at: string
+    due_state: string
+    row_version: number
+  }
+  action_history: Array<{
+    action_event_id: string
+    action_type: string
+    outcome: string
+    channel: string
+    occurred_at: string
+    recorded_at: string
+    row_version: number
+  }>
+}
+
+const formatDate = (value: string | null | undefined) =>
+  value ? new Date(value).toLocaleString() : 'Not recorded'
+
+function RepWorkspace() {
+  const actionInFlight = useRef(false)
+  const [token, setToken] = useState('')
+  const [authenticated, setAuthenticated] = useState(false)
+  const [queue, setQueue] = useState<QueueItem[]>([])
+  const [selected, setSelected] = useState<LeadDetail | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [actionType, setActionType] = useState<
+    'attempt' | 'response' | 'callback' | 'disposition' | 'handoff'
+  >('attempt')
+  const [outcome, setOutcome] = useState('connected')
+  const [channel, setChannel] = useState('phone')
+  const [occurredAt, setOccurredAt] = useState('')
+  const [callbackAt, setCallbackAt] = useState('')
+  const [disposition, setDisposition] = useState('')
+  const [qualifiesAsResponse, setQualifiesAsResponse] = useState('true')
+
+  const request = useCallback(async (path: string, options: RequestInit = {}) => {
+    const response = await fetch(path, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.headers || {}),
+      },
+    })
+
+    const data = await response.json().catch(() => null)
+
+    if (!response.ok) {
+      const detail = data?.detail
+      const code = typeof detail === 'object' && detail !== null
+        ? detail.code
+        : null
+      const message = typeof detail === 'string'
+        ? detail
+        : typeof detail?.message === 'string'
+          ? detail.message
+          : detail
+            ? JSON.stringify(detail)
+            : 'The request could not be completed.'
+
+      throw new Error(
+        `[${response.status}]${code ? ` ${code}` : ''} ${message}`,
+      )
+    }
+
+    return data
+  }, [token])
+
+  const loadQueue = async () => {
+    setLoading(true)
+    setError('')
+    setMessage('')
+    try {
+      const data = await request('/api/v1/rep/queue')
+      setQueue(data)
+      setAuthenticated(true)
+      setSelected(null)
+      setMessage(`Queue loaded: ${data.length} assigned obligation(s).`)
+    } catch (err) {
+      setAuthenticated(false)
+      setError(err instanceof Error ? err.message : 'Unable to load queue.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const openLead = async (leadId: string) => {
+    setLoading(true)
+    setError('')
+    setMessage('')
+    try {
+      const data = await request(`/api/v1/rep/leads/${encodeURIComponent(leadId)}`)
+      setSelected(data)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load lead.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const saveAction = async () => {
+    if (!selected || actionInFlight.current) return
+
+    actionInFlight.current = true
+    setLoading(true)
+    setError('')
+    setMessage('')
+
+    const requestBody: Record<string, unknown> = {
+      action_type: actionType,
+      outcome: outcome.trim(),
+      channel: channel.trim(),
+      occurred_at: occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString(),
+      expected_row_version: selected.obligation.row_version,
+      idempotency_key: crypto.randomUUID(),
+    }
+
+    if (actionType === 'callback' || actionType === 'response') {
+      if (actionType === 'callback' && !callbackAt) {
+        setError('Choose a callback date and time.')
+        setLoading(false)
+        return
+      }
+      if (callbackAt && (actionType === 'callback' || qualifiesAsResponse === 'true')) {
+        requestBody.callback_at = new Date(callbackAt).toISOString()
+      }
+    }
+
+    if (actionType === 'disposition') {
+      if (!disposition.trim()) {
+        setError('Enter a disposition before saving.')
+        setLoading(false)
+        return
+      }
+      requestBody.disposition = disposition.trim()
+    }
+
+    if (actionType === 'response') {
+      requestBody.qualifies_as_response = qualifiesAsResponse === 'true'
+    }
+
+    try {
+      const result = await request(
+        `/api/v1/rep/obligations/${selected.obligation.obligation_id}/actions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        },
+      )
+
+      const refreshed = await request(
+        `/api/v1/rep/leads/${encodeURIComponent(selected.lead_id)}`,
+      )
+      setSelected(refreshed)
+      const refreshedQueue = await request('/api/v1/rep/queue')
+      setQueue(refreshedQueue)
+
+      setMessage(
+        `Action recorded: ${result.action_type}. Obligation version is now ${result.row_version}.`,
+      )
+      setCallbackAt('')
+      setDisposition('')
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unable to save action.'
+
+      if (detail.includes('STALE_UPDATE')) {
+        setError(
+          `Stale update: ${detail} Refresh the queue, reopen this lead, and review its latest state before retrying.`,
+        )
+      } else if (detail.startsWith('[409]')) {
+        setError(
+          `Action conflict: ${detail} Refresh the queue and lead details before trying again. If the conflict remains, contact your administrator.`,
+        )
+      } else if (detail.startsWith('[403]')) {
+        setError(
+          `Permission denied: ${detail} Confirm that you are signed in with the correct representative account and that this obligation is assigned to you.`,
+        )
+      } else if (detail.startsWith('[422]')) {
+        setError(
+          `Action needs correction: ${detail} Review the action fields and correct the highlighted or invalid information before saving.`,
+        )
+      } else {
+        setError(
+          `Unable to save action: ${detail} Check the connection and entered information, then refresh and retry.`,
+        )
+      }
+    } finally {
+      actionInFlight.current = false
+      setLoading(false)
+    }
+  }
+
+  return (
+    <section className="rep-workspace">
+      <div className="rep-heading">
+        <div>
+          <p className="eyebrow">P04 / REPRESENTATIVE WORKSPACE</p>
+          <h2>My Follow-up Queue</h2>
+          <p>Review assigned eligible leads and record human actions.</p>
+        </div>
+        <span className="scenario-count">P04</span>
+      </div>
+
+      <div className="rep-auth-panel">
+        <label htmlFor="rep-token">API bearer token</label>
+        <div className="rep-auth-controls">
+          <input
+            id="rep-token"
+            type="password"
+            autoComplete="off"
+            value={token}
+            onChange={(event) => {
+              setToken(event.target.value)
+              setAuthenticated(false)
+              setQueue([])
+              setSelected(null)
+            }}
+            placeholder="Enter your representative token"
+          />
+          <button
+            type="button"
+            onClick={loadQueue}
+            disabled={!token.trim() || loading}
+          >
+            {loading ? 'Loadingâ€¦' : 'Connect & load queue'}
+          </button>
+          <button
+            type="button"
+            className="rep-secondary-button"
+            onClick={loadQueue}
+            disabled={!authenticated || loading}
+          >
+            Refresh
+          </button>
+        </div>
+        <p className="muted-text">
+          Token is held in component memory only and is not saved to browser storage.
+        </p>
+      </div>
+
+      {error && <div className="rep-alert rep-error" role="alert">{error}</div>}
+      {message && <div className="rep-alert rep-success" role="status">{message}</div>}
+
+      {authenticated && (
+        <div className="rep-content">
+          <div className="rep-queue-panel">
+            <div className="rep-subheading">
+              <h3>Assigned obligations</h3>
+              <span>{queue.length} items</span>
+            </div>
+
+            {queue.length === 0 ? (
+              <p className="muted-text">
+                No assigned eligible obligations are currently available.
+              </p>
+            ) : (
+              <div className="rep-queue-list">
+                {queue.map((item) => (
+                  <button
+                    type="button"
+                    className={`rep-queue-item ${
+                      selected?.lead_id === item.lead_id ? 'selected' : ''
+                    }`}
+                    key={item.obligation_id}
+                    onClick={() => openLead(item.lead_id)}
+                  >
+                    <span className="rep-queue-title">
+                      {item.external_lead_id}
+                    </span>
+                    <span>{item.kind} Â· {item.status}</span>
+                    <span>Due: {formatDate(item.due_at)}</span>
+                    <span className="rep-due-state">{item.due_state}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rep-detail-panel">
+            {!selected ? (
+              <div className="rep-empty-detail">
+                <h3>Lead context</h3>
+                <p>Select an assigned lead to review its evidence and action history.</p>
+              </div>
+            ) : (
+              <>
+                <div className="rep-subheading">
+                  <div>
+                    <p className="eyebrow">LEAD DETAILS</p>
+                    <h3>{selected.external_lead_id}</h3>
+                  </div>
+                  <span className="scenario-count">
+                    {selected.obligation.due_state}
+                  </span>
+                </div>
+
+                <div className="rep-facts">
+                  <div><span>Source</span><strong>{selected.lead_context.source}</strong></div>
+                  <div><span>Stage</span><strong>{selected.lead_context.stage}</strong></div>
+                  <div><span>Need</span><strong>{selected.lead_context.declared_need || 'Not recorded'}</strong></div>
+                  <div><span>Contact available</span><strong>{selected.lead_context.contact_available === null ? 'Unknown' : selected.lead_context.contact_available ? 'Yes' : 'No'}</strong></div>
+                  <div><span>Eligible</span><strong>{selected.eligibility.eligible ? 'Yes' : 'No'}</strong></div>
+                  <div><span>Obligation</span><strong>{selected.obligation.kind} Â· {selected.obligation.status}</strong></div>
+                  <div><span>Deadline</span><strong>{formatDate(selected.obligation.due_at)}</strong></div>
+                  <div><span>Last contact</span><strong>{formatDate(selected.lead_context.last_contact_at)}</strong></div>
+                </div>
+
+                {selected.eligibility.reason_codes.length > 0 && (
+                  <p className="muted-text">
+                    Eligibility reasons: {selected.eligibility.reason_codes.join(', ')}
+                  </p>
+                )}
+
+                <h4>Action history</h4>
+                {selected.action_history.length === 0 ? (
+                  <p className="muted-text">No actions have been recorded.</p>
+                ) : (
+                  <ol className="rep-history">
+                    {selected.action_history.map((action) => (
+                      <li key={action.action_event_id}>
+                        <strong>{action.action_type}</strong>
+                        <span>{action.outcome} Â· {action.channel}</span>
+                        <span>{formatDate(action.occurred_at)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+
+                {selected.obligation.status === 'pending' ||
+                selected.obligation.status === 'assigned' ||
+                selected.obligation.status === 'in_progress' ? (
+                  <div className="rep-action-panel">
+                    <h4>Record representative action</h4>
+                    <p className="muted-text">
+                      Current obligation version: {selected.obligation.row_version}
+                    </p>
+
+                    <label htmlFor="rep-action-type">Action</label>
+                    <select
+                      id="rep-action-type"
+                      value={actionType}
+                      onChange={(event) => setActionType(event.target.value as typeof actionType)}
+                    >
+                      <option value="attempt">Attempt</option>
+                      <option value="response">Response</option>
+                      <option value="callback">Schedule callback</option>
+                      <option value="disposition">Disposition</option>
+                      <option value="handoff">Handoff</option>
+                    </select>
+
+                    <label htmlFor="rep-outcome">Outcome</label>
+                    <input
+                      id="rep-outcome"
+                      value={outcome}
+                      onChange={(event) => setOutcome(event.target.value)}
+                      maxLength={100}
+                    />
+
+                    <label htmlFor="rep-channel">Contact channel</label>
+                    <select
+                      id="rep-channel"
+                      value={channel}
+                      onChange={(event) => setChannel(event.target.value)}
+                    >
+                      <option value="phone">Phone</option>
+                      <option value="email">Email</option>
+                      <option value="in_person">In person</option>
+                      <option value="approved_other">Other approved channel</option>
+                    </select>
+
+                    <label htmlFor="rep-occurred-at">Action date and time</label>
+                    <input
+                      id="rep-occurred-at"
+                      type="datetime-local"
+                      value={occurredAt}
+                      onChange={(event) => setOccurredAt(event.target.value)}
+                    />
+
+                    {actionType === 'callback' && (
+                      <>
+                        <label htmlFor="rep-callback-at">Committed callback date and time</label>
+                        <input
+                          id="rep-callback-at"
+                          type="datetime-local"
+                          value={callbackAt}
+                          onChange={(event) => setCallbackAt(event.target.value)}
+                        />
+                      </>
+                    )}
+
+                    {actionType === 'disposition' && (
+                      <>
+                        <label htmlFor="rep-disposition">Disposition</label>
+                        <input
+                          id="rep-disposition"
+                          value={disposition}
+                          onChange={(event) => setDisposition(event.target.value)}
+                          maxLength={100}
+                          placeholder="Enter disposition"
+                        />
+                      </>
+                    )}
+
+                    {actionType === 'response' && (
+                      <>
+                        <label htmlFor="rep-qualifies">Does this qualify as a response?</label>
+                        <select
+                          id="rep-qualifies"
+                          value={qualifiesAsResponse}
+                          onChange={(event) => setQualifiesAsResponse(event.target.value)}
+                        >
+                          <option value="true">Yes — qualifying human response</option>
+                          <option value="false">No — does not qualify</option>
+                        </select>
+                        {qualifiesAsResponse === 'true' && (
+                          <>
+                            <label htmlFor="rep-response-callback-at">
+                              Schedule a follow-up callback (optional)
+                            </label>
+                            <input
+                              id="rep-response-callback-at"
+                              type="datetime-local"
+                              value={callbackAt}
+                              onChange={(event) => setCallbackAt(event.target.value)}
+                            />
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={saveAction}
+                      disabled={
+                        loading ||
+                        !outcome.trim() ||
+                        !channel.trim() ||
+                        !occurredAt ||
+                        (actionType === 'callback' && !callbackAt) ||
+                        (actionType === 'disposition' && !disposition.trim())
+                      }
+                    >
+                      {loading ? 'Saving…' : 'Save action'}
+                    </button>
+                    <p className="muted-text">
+                      A save uses the displayed obligation version. If another update
+                      has changed it, the server will reject this save and require a refresh.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="muted-text" role="status">
+                    {selected.obligation.status === 'held'
+                      ? 'This obligation is on hold. No representative action can be recorded until an authorized user releases the hold.'
+                      : `This obligation is ${selected.obligation.status}. No further actions can be recorded.`}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export default RepWorkspace
+</file>
+
 <file path="frontend/.dockerignore">
 node_modules/
 dist/
@@ -11579,6 +11565,14 @@ datefmt = %H:%M:%S
 
 <file path="repomix-p03-validation.xml.sha256">
 7e12acddf2417733b6a5d9d2f446ec90939983c9fc82a0c1b9734108a09d97da *../repomix-p03-validation.xml
+</file>
+
+<file path="repomix-p04-entry.xml.sha256">
+1a11764deea6aefb7063334b24ebb3ce16958ed6611207a3a38b02cb04a15b87 *repomix-p04-entry.xml
+</file>
+
+<file path="repomix-p04-validation.xml.sha256">
+c3155aa9e1dbb25900a6562e9f4adfb96a36ecb67738f2eb90a5eccdffbd47dc *repomix-p04-validation.xml
 </file>
 
 <file path="backend/app/agents/fit_sla_agent.py">
@@ -13156,7 +13150,7 @@ class PersistenceService:
         if user.role == "admin":
             if request.team_id is None:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="An admin must specify a team.",
                 )
 
@@ -16203,6 +16197,468 @@ def build_workflow_graph():
     return graph.compile()
 </file>
 
+<file path="backend/tests/test_workflow.py">
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.data.seed_leads import get_seed_scenarios
+from app.services.workflow_service import WorkflowService
+from app.services.audit_service import AuditService
+from app.models.lead import LeadRecord
+from app.services.gemini_explainer import GeminiExplainer
+from app.services.llm_config import LLMConfig
+
+client = TestClient(app)
+@pytest.fixture(autouse=True)
+def prevent_live_gemini_calls(monkeypatch):
+    def mock_enhance(context):
+        return {
+            "summary": context.explanation["summary"],
+            "status": "fallback",
+            "provider": "gemini",
+            "model": LLMConfig.MODEL,
+            "reason": "test_fallback",
+        }
+
+    monkeypatch.setattr(
+        GeminiExplainer,
+        "enhance",
+        staticmethod(mock_enhance),
+    )
+
+@pytest.mark.parametrize(
+    "scenario_name, expected_action, expected_score, expected_route, expected_condition",
+    [
+        (
+            "hot",
+            "FOLLOW_UP_NOW",
+            95,
+            "overdue_follow_up",
+            "OVERDUE_FOLLOW_UP",
+        ),
+        (
+            "warm",
+            "FOLLOW_UP_SOON",
+            65,
+            "follow_up_soon",
+            "MODERATE_PRIORITY_SCORE",
+        ),
+        (
+            "stale",
+            "NURTURE",
+            0,
+            "nurture",
+            "LOW_PRIORITY_SCORE",
+        ),
+    ],
+)
+def test_seed_scenario_workflow(
+    scenario_name,
+    expected_action,
+    expected_score,
+    expected_route,
+    expected_condition,
+):
+    scenarios = get_seed_scenarios()
+    scenario = scenarios[scenario_name]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+    )
+
+    assert context.final_recommendation["action"] == expected_action
+    assert context.final_recommendation["priority_score"] == expected_score
+
+    assert len(context.agent_outputs) == 5
+    assert context.explanation is not None
+    assert context.audit_reference is not None
+    audit_record = AuditService.get(context.audit_reference)
+    assert audit_record is not None
+    assert audit_record.execution_trace == context.execution_trace
+    gemini_audit_entry = next(
+        item
+        for item in audit_record.execution_trace
+        if item["node"] == "gemini_explanation"
+    )
+
+    assert gemini_audit_entry["status"] == "fallback"
+    assert gemini_audit_entry["provider"] == "gemini"
+    assert gemini_audit_entry["model"] == LLMConfig.MODEL
+    assert gemini_audit_entry["reason"] == "test_fallback"
+    assert any(
+        item["node"] == "intake_router"
+        and item.get("route") == "recency"
+        and item.get("condition") == "INTAKE_VALID"
+        for item in audit_record.execution_trace
+    )
+
+    assert any(
+        item["node"] == "priority_router"
+        and item.get("route") == expected_route
+        and item.get("condition") == expected_condition
+        for item in audit_record.execution_trace
+    )
+
+    assert audit_record.execution_trace[-1] == {
+        "node": "explanation_audit",
+        "status": "completed",
+    }
+
+    assert context.errors == []
+
+    actual_nodes = [
+        item["node"]
+        for item in context.execution_trace
+    ]
+
+    assert actual_nodes == [
+        "build_context",
+        "lead_intake",
+        "intake_router",
+        "recency",
+        "engagement",
+        "fit_sla",
+        "priority_decision",
+        "priority_router",
+        expected_route,
+        "build_explanation",
+        "gemini_explanation",
+        "explanation_audit",
+    ]
+    intake_route = next(
+        item
+        for item in context.execution_trace
+        if item["node"] == "intake_router"
+    )
+
+    assert intake_route["route"] == "recency"
+    assert intake_route["condition"] == "INTAKE_VALID"
+
+    priority_route = next(
+        item
+        for item in context.execution_trace
+        if item["node"] == "priority_router"
+    )
+
+    assert priority_route["route"] == expected_route
+    assert priority_route["condition"] == expected_condition
+
+    assert all(
+        item["status"] in ("completed", "selected", "fallback")
+        for item in context.execution_trace
+    )
+
+def test_scenario_listing_api():
+    response = client.get("/api/leads/scenarios")
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert set(data.keys()) == {"hot", "warm", "stale"}
+
+
+@pytest.mark.parametrize(
+    "scenario_name, expected_action",
+    [
+        ("hot", "FOLLOW_UP_NOW"),
+        ("warm", "FOLLOW_UP_SOON"),
+        ("stale", "NURTURE"),
+    ],
+)
+def test_scenario_execution_api(scenario_name, expected_action):
+    response = client.post(
+        f"/api/leads/scenarios/{scenario_name}/run"
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["recommendation"]["action"] == expected_action
+    assert data["explanation"] is not None
+    assert data["audit_reference"] is not None
+    assert data["errors"] == []
+
+
+def test_unknown_scenario_returns_404():
+    response = client.post(
+        "/api/leads/scenarios/unknown/run"
+    )
+
+    assert response.status_code == 404
+
+
+def test_missing_contact_returns_request_data():
+    lead = LeadRecord(
+        lead_id="LEAD-TEST-INVALID",
+        source="Website",
+        created_at="2026-11-08T10:00:00Z",
+        stage="New",
+        contact_available=False,
+    )
+
+    context = WorkflowService.execute(lead)
+
+    assert context.final_recommendation["action"] == "REQUEST_DATA"
+    assert context.explanation is not None
+    assert context.audit_reference is not None
+    assert context.errors
+
+    actual_trace = context.execution_trace
+
+    assert [
+        (item["node"], item["status"])
+        for item in actual_trace
+    ] == [
+        ("build_context", "completed"),
+        ("lead_intake", "completed"),
+        ("intake_router", "selected"),
+        ("request_data", "completed"),
+        ("build_explanation", "completed"),
+        ("gemini_explanation", "fallback"),
+        ("explanation_audit", "completed"),
+    ]
+    intake_route = next(
+        item
+        for item in actual_trace
+        if item["node"] == "intake_router"
+    )
+
+    assert intake_route["route"] == "request_data"
+    assert intake_route["condition"] == "MISSING_MANDATORY_DATA"
+
+    assert list(context.agent_outputs.keys()) == ["lead_intake"]
+
+def test_high_priority_score_uses_high_priority_route():
+    from datetime import datetime, timezone, timedelta
+
+    from app.models.lead import EngagementEvent
+
+    now = datetime.now(timezone.utc)
+
+    lead = LeadRecord(
+        lead_id="LEAD-TEST-HIGH",
+        source="Website",
+        created_at=now - timedelta(days=2),
+        last_contact_at=now - timedelta(days=1),
+        declared_need="Enterprise software",
+        stage="Qualified",
+        contact_available=True,
+        pending_follow_up=False,
+    )
+
+    events = [
+        EngagementEvent(
+            event_id=f"HIGH-E{i}",
+            event_type=event_type,
+            occurred_at=now - timedelta(hours=i),
+        )
+        for i, event_type in enumerate(
+            [
+                "inquiry",
+                "email_response",
+                "meeting_attended",
+                "follow_up_response",
+            ],
+            start=1,
+        )
+    ]
+
+    context = WorkflowService.execute(lead, events)
+
+    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+    assert context.final_recommendation["priority_score"] == 100
+    assert context.final_recommendation["triggered_rules"] == [
+        "HIGH_PRIORITY_SCORE"
+    ]
+
+    priority_route = next(
+        item
+        for item in context.execution_trace
+        if item["node"] == "priority_router"
+    )
+
+    assert priority_route["route"] == "high_priority"
+    assert priority_route["condition"] == "HIGH_PRIORITY_SCORE"
+
+    assert any(
+        item["node"] == "high_priority"
+        and item["status"] == "completed"
+        for item in context.execution_trace
+    )
+
+    assert context.explanation is not None
+    assert context.audit_reference is not None
+    assert context.errors == []
+    gemini_trace = next(
+        item
+        for item in context.execution_trace
+        if item["node"] == "gemini_explanation"
+    )
+
+    assert gemini_trace["status"] == "fallback"
+    assert gemini_trace["provider"] == "gemini"
+    assert gemini_trace["reason"] == "test_fallback"
+
+def test_missing_contact_is_not_a_workflow_failure():
+    lead = LeadRecord(
+        lead_id="LEAD-STATUS-INVALID",
+        source="Website",
+        created_at="2026-11-08T10:00:00Z",
+        stage="New",
+        contact_available=False,
+    )
+
+    context = WorkflowService.execute(
+        lead,
+        record_demo_audit=False,
+    )
+
+    assert context.workflow_status == "completed"
+    assert context.final_recommendation["action"] == "REQUEST_DATA"
+    assert context.audit_reference is None
+
+
+def test_agent_exception_marks_workflow_as_failed(monkeypatch):
+    from app.agents.recency_agent import RecencyAgent
+
+    def raise_agent_error(context):
+        raise RuntimeError("Simulated agent failure")
+
+    monkeypatch.setattr(
+        RecencyAgent,
+        "run",
+        staticmethod(raise_agent_error),
+    )
+
+    scenario = get_seed_scenarios()["hot"]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+        record_demo_audit=False,
+    )
+
+    assert context.workflow_status == "failed"
+    assert "Simulated agent failure" in context.errors
+    assert context.final_recommendation is None
+    assert any(
+        item["node"] == "workflow_error"
+        for item in context.execution_trace
+    )
+    assert context.audit_reference is None
+
+
+def test_recency_agent_uses_workflow_started_at_as_fixed_as_of():
+    from datetime import datetime, timezone, timedelta
+
+    from app.agents.recency_agent import RecencyAgent
+    from app.models.workflow import WorkflowContext
+
+    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+
+    lead = LeadRecord(
+        lead_id="LEAD-AS-OF-TEST",
+        source="Website",
+        created_at=as_of - timedelta(days=20),
+        last_contact_at=as_of - timedelta(days=8),
+        stage="Qualified",
+    )
+
+    context = WorkflowContext(
+        lead_record=lead,
+        started_at=as_of,
+    )
+
+    result = RecencyAgent.run(context)
+
+    assert result.days_since_last_contact == 8
+    assert result.score == 20
+    assert context.recency_score == 20
+
+
+@pytest.mark.parametrize(
+    "due_offset, expected_flag",
+    [
+        (timedelta(0), False),
+        (timedelta(microseconds=-1), True),
+    ],
+)
+def test_follow_up_due_boundary_uses_workflow_started_at(
+    due_offset,
+    expected_flag,
+):
+    from datetime import datetime, timezone, timedelta
+
+    from app.agents.fit_sla_agent import FitSLAAgent
+    from app.models.workflow import WorkflowContext
+
+    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+
+    lead = LeadRecord(
+        lead_id="LEAD-DUE-BOUNDARY",
+        source="Website",
+        created_at=as_of - timedelta(days=1),
+        stage="Qualified",
+        pending_follow_up=True,
+        follow_up_due_at=as_of + due_offset,
+    )
+
+    context = WorkflowContext(
+        lead_record=lead,
+        started_at=as_of,
+    )
+
+    result = FitSLAAgent.run(context)
+
+    assert ("FOLLOW_UP_OVERDUE" in result.sla_flags) is expected_flag
+def test_deterministic_workflow_skips_gemini(monkeypatch):
+    from app.data.seed_leads import get_seed_scenarios
+
+    def fail_if_called(context):
+        raise AssertionError(
+            "Gemini must not be called during deterministic evaluation."
+        )
+
+    monkeypatch.setattr(
+        GeminiExplainer,
+        "enhance",
+        staticmethod(fail_if_called),
+    )
+
+    scenario = get_seed_scenarios()["hot"]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+        record_demo_audit=False,
+        enable_gemini_explanation=False,
+    )
+
+    assert context.workflow_status == "completed"
+    assert context.final_recommendation is not None
+    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+
+    gemini_trace = [
+        item
+        for item in context.execution_trace
+        if item["node"] == "gemini_explanation"
+    ]
+
+    assert len(gemini_trace) == 1
+    assert gemini_trace[0]["status"] == "skipped"
+    assert (
+        gemini_trace[0]["reason"]
+        == "disabled_for_deterministic_evaluation"
+    )
+    assert context.audit_reference is None
+</file>
+
 <file path="frontend/src/App.css">
 :root {
   --navy: #080f1e;
@@ -17671,468 +18127,6 @@ button {
   opacity: 0.55;
   cursor: not-allowed;
 }
-</file>
-
-<file path="backend/tests/test_workflow.py">
-from datetime import timedelta
-
-import pytest
-from fastapi.testclient import TestClient
-
-from app.main import app
-from app.data.seed_leads import get_seed_scenarios
-from app.services.workflow_service import WorkflowService
-from app.services.audit_service import AuditService
-from app.models.lead import LeadRecord
-from app.services.gemini_explainer import GeminiExplainer
-from app.services.llm_config import LLMConfig
-
-client = TestClient(app)
-@pytest.fixture(autouse=True)
-def prevent_live_gemini_calls(monkeypatch):
-    def mock_enhance(context):
-        return {
-            "summary": context.explanation["summary"],
-            "status": "fallback",
-            "provider": "gemini",
-            "model": LLMConfig.MODEL,
-            "reason": "test_fallback",
-        }
-
-    monkeypatch.setattr(
-        GeminiExplainer,
-        "enhance",
-        staticmethod(mock_enhance),
-    )
-
-@pytest.mark.parametrize(
-    "scenario_name, expected_action, expected_score, expected_route, expected_condition",
-    [
-        (
-            "hot",
-            "FOLLOW_UP_NOW",
-            95,
-            "overdue_follow_up",
-            "OVERDUE_FOLLOW_UP",
-        ),
-        (
-            "warm",
-            "FOLLOW_UP_SOON",
-            65,
-            "follow_up_soon",
-            "MODERATE_PRIORITY_SCORE",
-        ),
-        (
-            "stale",
-            "NURTURE",
-            0,
-            "nurture",
-            "LOW_PRIORITY_SCORE",
-        ),
-    ],
-)
-def test_seed_scenario_workflow(
-    scenario_name,
-    expected_action,
-    expected_score,
-    expected_route,
-    expected_condition,
-):
-    scenarios = get_seed_scenarios()
-    scenario = scenarios[scenario_name]
-
-    context = WorkflowService.execute(
-        scenario["lead"],
-        scenario["engagement_events"],
-    )
-
-    assert context.final_recommendation["action"] == expected_action
-    assert context.final_recommendation["priority_score"] == expected_score
-
-    assert len(context.agent_outputs) == 5
-    assert context.explanation is not None
-    assert context.audit_reference is not None
-    audit_record = AuditService.get(context.audit_reference)
-    assert audit_record is not None
-    assert audit_record.execution_trace == context.execution_trace
-    gemini_audit_entry = next(
-        item
-        for item in audit_record.execution_trace
-        if item["node"] == "gemini_explanation"
-    )
-
-    assert gemini_audit_entry["status"] == "fallback"
-    assert gemini_audit_entry["provider"] == "gemini"
-    assert gemini_audit_entry["model"] == LLMConfig.MODEL
-    assert gemini_audit_entry["reason"] == "test_fallback"
-    assert any(
-        item["node"] == "intake_router"
-        and item.get("route") == "recency"
-        and item.get("condition") == "INTAKE_VALID"
-        for item in audit_record.execution_trace
-    )
-
-    assert any(
-        item["node"] == "priority_router"
-        and item.get("route") == expected_route
-        and item.get("condition") == expected_condition
-        for item in audit_record.execution_trace
-    )
-
-    assert audit_record.execution_trace[-1] == {
-        "node": "explanation_audit",
-        "status": "completed",
-    }
-
-    assert context.errors == []
-
-    actual_nodes = [
-        item["node"]
-        for item in context.execution_trace
-    ]
-
-    assert actual_nodes == [
-        "build_context",
-        "lead_intake",
-        "intake_router",
-        "recency",
-        "engagement",
-        "fit_sla",
-        "priority_decision",
-        "priority_router",
-        expected_route,
-        "build_explanation",
-        "gemini_explanation",
-        "explanation_audit",
-    ]
-    intake_route = next(
-        item
-        for item in context.execution_trace
-        if item["node"] == "intake_router"
-    )
-
-    assert intake_route["route"] == "recency"
-    assert intake_route["condition"] == "INTAKE_VALID"
-
-    priority_route = next(
-        item
-        for item in context.execution_trace
-        if item["node"] == "priority_router"
-    )
-
-    assert priority_route["route"] == expected_route
-    assert priority_route["condition"] == expected_condition
-
-    assert all(
-        item["status"] in ("completed", "selected", "fallback")
-        for item in context.execution_trace
-    )
-
-def test_scenario_listing_api():
-    response = client.get("/api/leads/scenarios")
-
-    assert response.status_code == 200
-
-    data = response.json()
-
-    assert set(data.keys()) == {"hot", "warm", "stale"}
-
-
-@pytest.mark.parametrize(
-    "scenario_name, expected_action",
-    [
-        ("hot", "FOLLOW_UP_NOW"),
-        ("warm", "FOLLOW_UP_SOON"),
-        ("stale", "NURTURE"),
-    ],
-)
-def test_scenario_execution_api(scenario_name, expected_action):
-    response = client.post(
-        f"/api/leads/scenarios/{scenario_name}/run"
-    )
-
-    assert response.status_code == 200
-
-    data = response.json()
-
-    assert data["recommendation"]["action"] == expected_action
-    assert data["explanation"] is not None
-    assert data["audit_reference"] is not None
-    assert data["errors"] == []
-
-
-def test_unknown_scenario_returns_404():
-    response = client.post(
-        "/api/leads/scenarios/unknown/run"
-    )
-
-    assert response.status_code == 404
-
-
-def test_missing_contact_returns_request_data():
-    lead = LeadRecord(
-        lead_id="LEAD-TEST-INVALID",
-        source="Website",
-        created_at="2026-11-08T10:00:00Z",
-        stage="New",
-        contact_available=False,
-    )
-
-    context = WorkflowService.execute(lead)
-
-    assert context.final_recommendation["action"] == "REQUEST_DATA"
-    assert context.explanation is not None
-    assert context.audit_reference is not None
-    assert context.errors
-
-    actual_trace = context.execution_trace
-
-    assert [
-        (item["node"], item["status"])
-        for item in actual_trace
-    ] == [
-        ("build_context", "completed"),
-        ("lead_intake", "completed"),
-        ("intake_router", "selected"),
-        ("request_data", "completed"),
-        ("build_explanation", "completed"),
-        ("gemini_explanation", "fallback"),
-        ("explanation_audit", "completed"),
-    ]
-    intake_route = next(
-        item
-        for item in actual_trace
-        if item["node"] == "intake_router"
-    )
-
-    assert intake_route["route"] == "request_data"
-    assert intake_route["condition"] == "MISSING_MANDATORY_DATA"
-
-    assert list(context.agent_outputs.keys()) == ["lead_intake"]
-
-def test_high_priority_score_uses_high_priority_route():
-    from datetime import datetime, timezone, timedelta
-
-    from app.models.lead import EngagementEvent
-
-    now = datetime.now(timezone.utc)
-
-    lead = LeadRecord(
-        lead_id="LEAD-TEST-HIGH",
-        source="Website",
-        created_at=now - timedelta(days=2),
-        last_contact_at=now - timedelta(days=1),
-        declared_need="Enterprise software",
-        stage="Qualified",
-        contact_available=True,
-        pending_follow_up=False,
-    )
-
-    events = [
-        EngagementEvent(
-            event_id=f"HIGH-E{i}",
-            event_type=event_type,
-            occurred_at=now - timedelta(hours=i),
-        )
-        for i, event_type in enumerate(
-            [
-                "inquiry",
-                "email_response",
-                "meeting_attended",
-                "follow_up_response",
-            ],
-            start=1,
-        )
-    ]
-
-    context = WorkflowService.execute(lead, events)
-
-    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
-    assert context.final_recommendation["priority_score"] == 100
-    assert context.final_recommendation["triggered_rules"] == [
-        "HIGH_PRIORITY_SCORE"
-    ]
-
-    priority_route = next(
-        item
-        for item in context.execution_trace
-        if item["node"] == "priority_router"
-    )
-
-    assert priority_route["route"] == "high_priority"
-    assert priority_route["condition"] == "HIGH_PRIORITY_SCORE"
-
-    assert any(
-        item["node"] == "high_priority"
-        and item["status"] == "completed"
-        for item in context.execution_trace
-    )
-
-    assert context.explanation is not None
-    assert context.audit_reference is not None
-    assert context.errors == []
-    gemini_trace = next(
-        item
-        for item in context.execution_trace
-        if item["node"] == "gemini_explanation"
-    )
-
-    assert gemini_trace["status"] == "fallback"
-    assert gemini_trace["provider"] == "gemini"
-    assert gemini_trace["reason"] == "test_fallback"
-
-def test_missing_contact_is_not_a_workflow_failure():
-    lead = LeadRecord(
-        lead_id="LEAD-STATUS-INVALID",
-        source="Website",
-        created_at="2026-11-08T10:00:00Z",
-        stage="New",
-        contact_available=False,
-    )
-
-    context = WorkflowService.execute(
-        lead,
-        record_demo_audit=False,
-    )
-
-    assert context.workflow_status == "completed"
-    assert context.final_recommendation["action"] == "REQUEST_DATA"
-    assert context.audit_reference is None
-
-
-def test_agent_exception_marks_workflow_as_failed(monkeypatch):
-    from app.agents.recency_agent import RecencyAgent
-
-    def raise_agent_error(context):
-        raise RuntimeError("Simulated agent failure")
-
-    monkeypatch.setattr(
-        RecencyAgent,
-        "run",
-        staticmethod(raise_agent_error),
-    )
-
-    scenario = get_seed_scenarios()["hot"]
-
-    context = WorkflowService.execute(
-        scenario["lead"],
-        scenario["engagement_events"],
-        record_demo_audit=False,
-    )
-
-    assert context.workflow_status == "failed"
-    assert "Simulated agent failure" in context.errors
-    assert context.final_recommendation is None
-    assert any(
-        item["node"] == "workflow_error"
-        for item in context.execution_trace
-    )
-    assert context.audit_reference is None
-
-
-def test_recency_agent_uses_workflow_started_at_as_fixed_as_of():
-    from datetime import datetime, timezone, timedelta
-
-    from app.agents.recency_agent import RecencyAgent
-    from app.models.workflow import WorkflowContext
-
-    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
-
-    lead = LeadRecord(
-        lead_id="LEAD-AS-OF-TEST",
-        source="Website",
-        created_at=as_of - timedelta(days=20),
-        last_contact_at=as_of - timedelta(days=8),
-        stage="Qualified",
-    )
-
-    context = WorkflowContext(
-        lead_record=lead,
-        started_at=as_of,
-    )
-
-    result = RecencyAgent.run(context)
-
-    assert result.days_since_last_contact == 8
-    assert result.score == 20
-    assert context.recency_score == 20
-
-
-@pytest.mark.parametrize(
-    "due_offset, expected_flag",
-    [
-        (timedelta(0), False),
-        (timedelta(microseconds=-1), True),
-    ],
-)
-def test_follow_up_due_boundary_uses_workflow_started_at(
-    due_offset,
-    expected_flag,
-):
-    from datetime import datetime, timezone, timedelta
-
-    from app.agents.fit_sla_agent import FitSLAAgent
-    from app.models.workflow import WorkflowContext
-
-    as_of = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
-
-    lead = LeadRecord(
-        lead_id="LEAD-DUE-BOUNDARY",
-        source="Website",
-        created_at=as_of - timedelta(days=1),
-        stage="Qualified",
-        pending_follow_up=True,
-        follow_up_due_at=as_of + due_offset,
-    )
-
-    context = WorkflowContext(
-        lead_record=lead,
-        started_at=as_of,
-    )
-
-    result = FitSLAAgent.run(context)
-
-    assert ("FOLLOW_UP_OVERDUE" in result.sla_flags) is expected_flag
-def test_deterministic_workflow_skips_gemini(monkeypatch):
-    from app.data.seed_leads import get_seed_scenarios
-
-    def fail_if_called(context):
-        raise AssertionError(
-            "Gemini must not be called during deterministic evaluation."
-        )
-
-    monkeypatch.setattr(
-        GeminiExplainer,
-        "enhance",
-        staticmethod(fail_if_called),
-    )
-
-    scenario = get_seed_scenarios()["hot"]
-
-    context = WorkflowService.execute(
-        scenario["lead"],
-        scenario["engagement_events"],
-        record_demo_audit=False,
-        enable_gemini_explanation=False,
-    )
-
-    assert context.workflow_status == "completed"
-    assert context.final_recommendation is not None
-    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
-
-    gemini_trace = [
-        item
-        for item in context.execution_trace
-        if item["node"] == "gemini_explanation"
-    ]
-
-    assert len(gemini_trace) == 1
-    assert gemini_trace[0]["status"] == "skipped"
-    assert (
-        gemini_trace[0]["reason"]
-        == "disabled_for_deterministic_evaluation"
-    )
-    assert context.audit_reference is None
 </file>
 
 <file path="frontend/src/App.tsx">
