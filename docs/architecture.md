@@ -1,6 +1,6 @@
 # APEX — Lead Follow-up Prioritization Intelligence
 
-**Case ID:** AA007  
+**Case ID:** AA007
 **Product:** APEX — Lead Intelligence Platform
 **Domain:** Sales Operations
 **Architecture Version:** 3.2

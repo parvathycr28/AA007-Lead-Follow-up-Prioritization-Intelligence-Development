@@ -26,19 +26,14 @@
 | Held and inactive obligation protection | Held obligations are visible but not actionable; action service accepts only pending, assigned and in-progress statuses. | `test_held_obligation_is_visible_but_not_actionable`; `P04ActionService.record` |
 | Atomic version and conflict handling | Stale row versions return HTTP 409 with `STALE_UPDATE`; inactive obligations and idempotency conflicts return distinct HTTP 409 errors. | `test_stale_action_is_rejected_without_event`; `P04ActionService.record` |
 | Idempotency | Identical retries return the original event; conflicting key reuse returns HTTP 409. | `test_identical_action_retry_returns_original_event`; `P04ActionService.record` |
-| Backend regression | 150 passed, 1 warning, 0 failures. | `python -m pytest -q` |
+| Backend regression | 150 passed, 0 warnings, 0 failures. | `python -m pytest -q backend/tests` |
 | Frontend TypeScript | Passed. | `npx tsc --noEmit` |
 | Frontend lint | Passed. | `npm run lint` |
 | Frontend production build | Passed; Vite built successfully. | `npm run build` |
 
 ## Backend warning
 
-One non-blocking Starlette deprecation warning remains in
-`tests/test_callback_obligation.py:379`:
-`HTTP_422_UNPROCESSABLE_ENTITY` is deprecated; use
-`HTTP_422_UNPROCESSABLE_CONTENT` instead.
-
-No test failed.
+No warnings were reported in the final backend regression run. The deprecated HTTP 422 constant was replaced in four backend services.
 
 ## Corrections and retesting
 
@@ -55,14 +50,13 @@ No test failed.
 - Assignment and reassignment remain outside P04 scope.
 - Approved contact-channel vocabulary is not documented in the repository. The API currently accepts any nonblank channel string. Customer/reviewer confirmation of the permitted channels and whether an explicit allowlist is required remain outstanding; no channel restrictions have been invented.
 - Formal reviewer disposition and phase closure are pending.
-- The existing Starlette deprecation warning is recorded for later cleanup.
 
 ## Evidence artifacts
 
 - P04 entry snapshot: `repomix-p04-entry.xml`
 - P04 entry snapshot checksum: `repomix-p04-entry.xml.sha256`
-- Fresh post-validation snapshot: `repomix-p04-validation.xml` (149 files, 143,311 tokens).
-- SHA-256: `c539f472e8c366fe38e941ea4b2871d1cc1c9fa961d33473b96ca7c3a6d2e027`.
+- Fresh post-validation snapshot: `repomix-p04-validation.xml` (149 files; token count recorded in the Repomix generation summary).
+- SHA-256: recorded in `repomix-p04-validation.xml.sha256` (authoritative sidecar checksum).
 - Checksum verification: PASS (`sha256sum -c`).
 
 ## Reviewer disposition

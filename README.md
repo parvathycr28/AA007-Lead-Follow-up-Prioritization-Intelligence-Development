@@ -1,7 +1,7 @@
 # APEX — Lead Follow-up Prioritization Intelligence
 
-**Case ID:** AA007  
-**Product:** APEX — Lead Intelligence Platform  
+**Case ID:** AA007
+**Product:** APEX — Lead Intelligence Platform
 **Domain:** Sales Operations
 **Version:** 1.0.0
 **Phase:** P01 — Durable Data, Scope and Audit

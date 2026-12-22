@@ -34,7 +34,7 @@ class PersistenceService:
         if user.role == "admin":
             if request.team_id is None:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="An admin must specify a team.",
                 )
 
