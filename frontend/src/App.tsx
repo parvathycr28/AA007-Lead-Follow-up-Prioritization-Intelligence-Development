@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from 'react'
 import IntakePanel from './IntakePanel'
+import RepWorkspace from './RepWorkspace'
 import './App.css'
 
 type Scenario = {
@@ -329,6 +330,8 @@ function App() {
           </div>
           <div className="version-tag">AA007 · PHASE 3</div>
         </div>
+
+        <RepWorkspace />
 
         <IntakePanel />
 
