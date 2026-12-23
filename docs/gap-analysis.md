@@ -134,11 +134,14 @@ No production defaults or synthetic policy values have been authorized. The user
 - Do not describe escalation creation as currently operational or claim that repeated creation returns an existing alert.
 - Customer-facing automated escalation and notification delivery remain disabled.
 
-**P05-G03 — Worker interruption recovery: OPEN**
+**P05-G03 — Worker interruption recovery: PARTIALLY IMPLEMENTED / OPEN**
 
-- The existing workflow worker processes scoring workflow jobs; it is not an escalation worker.
-- No distinct durable escalation task execution and recovery path has been validated.
-- Interrupted escalation execution followed by retry, without duplicate logical alerts, remains unimplemented or unverified.
+- Added a separate durable `escalation_tasks` queue with organization-scoped idempotency and logical identity constraints, bounded attempt counts, task status, availability time, lease ownership, and error evidence.
+- Added a distinct P05 escalation worker. It claims queued tasks using row locking and skip-locked semantics, assigns a lease, increments attempts, and records audit events.
+- Expired running-task leases can be reclaimed. Retryable handler failures are requeued with bounded exponential backoff; exhausted or non-retryable tasks become terminal failures.
+- Focused tests cover claiming, lease recovery, retry scheduling, attempt exhaustion, ownership checks, and fail-closed default handling.
+- The default handler deliberately blocks policy-dependent escalation execution because approved levels, thresholds, recipients, and routing are absent. No alert creation or notification delivery is performed.
+- End-to-end recovery of an approved escalation through successful alert creation, with exactly one logical alert after interruption/retry, remains unimplemented or unverified. G03 therefore remains open.
 
 **P05-G04 — Complete P05-V01: OPEN**
 
@@ -149,21 +152,25 @@ The previously verified manager reassignment scenarios remain recorded:
 - Reassignment preserves the original due time.
 - Reassignment idempotency and scope controls remain part of the previously tested implementation.
 
-The complete P05-V01 acceptance scenario is not closed. Worker interruption/retry and evidence of exactly one logical escalation alert after recovery remain outstanding. Successful escalation creation/replay also remains blocked by the unapproved policy.
+The complete P05-V01 acceptance scenario is not closed. Worker infrastructure now demonstrates lease recovery and retry scheduling, but evidence of exactly one logical escalation alert after recovery remains outstanding. Successful escalation creation/replay also remains blocked by the unapproved policy.
 
 ### Current validation evidence
 
-- Focused P05 manager API tests: 9 passed.
-- Full backend regression suite: 159 passed.
+- Focused P05 manager API and escalation worker tests: 18 passed (10 manager API, 8 worker).
+- Full backend regression suite: 168 passed.
+- Python syntax checks for the new escalation-task model, worker, and worker tests: passed.
+- Worker CLI help: passed.
 - Frontend TypeScript check: passed.
 - Frontend lint: passed.
 - Frontend production build: passed.
-- Alembic migration graph: one head, `4dda9388cd92`.
-- Application database revision: `4dda9388cd92`.
-- `git diff --check`: passed.
+- Alembic migration graph: one head, `383a28863dce`.
+- Application database revision: `383a28863dce`.
+- Test database revision: `383a28863dce`.
 - Deferral blocked-request test: HTTP 409, no deferral row, unchanged due time and row version, blocked audit event present.
 - Escalation blocked-creation test: HTTP 409, no alert persisted.
-- These results do not establish successful escalation execution, worker recovery, or complete P05-V01 acceptance.
+- Worker tests verify task claim/lease, expired-lease recovery, retry backoff, terminal attempt exhaustion, ownership protection, fail-closed handling, transient-handler retry, and invalid lease configuration.
+- The default worker handler fails closed; these tests do not establish successful escalation alert creation, successful alert replay, exactly-one-alert behavior after recovery, or complete P05-V01 acceptance.
+- Migration inspection identified pre-existing schema drift: `escalation_alerts.recipient_user_id` is nullable in both live databases although the model and original migration declare it non-nullable. No alert rows or null recipient values were present at inspection. This unrelated drift was not altered by the new queue migration.
 
 ### Disposition
 

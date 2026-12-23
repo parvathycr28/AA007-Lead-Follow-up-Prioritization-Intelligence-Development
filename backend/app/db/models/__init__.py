@@ -1,4 +1,5 @@
 from app.db.models.actions import ActionEvent
+from app.db.models.escalation_tasks import EscalationTask
 from app.db.models.audits import AuditEvent
 from app.db.models.identity import AppUser
 from app.db.models.intake import IntakeBatch, IntakeCorrection, IntakeRow
@@ -26,4 +27,5 @@ __all__ = [
     "IntakeCorrection",
     "ObligationDeferral",
     "EscalationAlert",
+    "EscalationTask",
 ]
