@@ -74,7 +74,7 @@ Bounded completion and independent retest are required. P05 closure and P06 prog
 - Predecessor P05 merged baseline: `f370e3ac9f0049828e222212c8569d659a618467`.
 - P05 tested implementation predecessor: `20bf41efaa3a51e13feb9736412ef467f18615f3`.
 - Reviewer-gap closure branch base: `cf0122b1eaa25cf4dbb9a03e9fc1cc58e418e3b2` (`Preserve P05 evidence archive integrity`).
-- Final tested source commit: pending commit of this reviewer-gap closure branch; record the exact commit after final validation.
+- Final tested source commit: `c8866e9a8a655fba0748754d5b6f90bdf5bb77f1` (`Add durable P05 escalation worker recovery`).
 - Fresh sanitized Repomix archive: `repomix-p05-bounded-completion.xml` (155 files, 191,411 tokens, 795,933 characters); generated from evidence/source snapshot commit `7317a3a03cbaf554c044bec9fb5cd19998a31d64`. SHA-256: `4f91b819b3bb856b96350410bc23932315ad02be182d57fab3e15d6fbf01a53f`.
 - Migration added on this branch: `383a28863dce` (`down_revision=4dda9388cd92`), creating the durable `escalation_tasks` queue.
 - Worker test cases: claim and lease; expired-lease recovery; retry backoff; maximum-attempt terminal failure; ownership protection; fail-closed default handler; transient-handler retry; invalid lease configuration.
