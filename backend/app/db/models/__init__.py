@@ -4,6 +4,7 @@ from app.db.models.identity import AppUser
 from app.db.models.intake import IntakeBatch, IntakeCorrection, IntakeRow
 from app.db.models.jobs import WorkflowJob
 from app.db.models.leads import ScopedLead
+from app.db.models.manager import EscalationAlert, ObligationDeferral
 from app.db.models.observations import SourceObservation
 from app.db.models.obligations import Obligation
 from app.db.models.runs import WorkflowRun
@@ -23,4 +24,6 @@ __all__ = [
     "IntakeBatch",
     "IntakeRow",
     "IntakeCorrection",
+    "ObligationDeferral",
+    "EscalationAlert",
 ]

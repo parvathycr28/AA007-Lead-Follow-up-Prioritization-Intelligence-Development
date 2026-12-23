@@ -1466,3 +1466,139 @@ button {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+
+/* P05 Manager Workspace */
+.manager-workspace {
+  margin: 28px 0;
+  padding: 28px;
+  border: 1px solid var(--border-color, #dce3ec);
+  border-radius: 16px;
+  background: var(--panel-bg, #fff);
+}
+.manager-heading,
+.manager-auth-controls,
+.manager-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manager-heading { margin-bottom: 22px; }
+.manager-heading h2 { margin: 4px 0 8px; }
+.manager-auth-panel,
+.manager-panel {
+  padding: 20px;
+  border: 1px solid var(--border-color, #dce3ec);
+  border-radius: 12px;
+  background: var(--panel-bg, #fff);
+}
+.manager-auth-panel { margin-bottom: 18px; }
+.manager-auth-panel label,
+.manager-escalation-form label {
+  display: block;
+  margin-bottom: 7px;
+  font-weight: 600;
+}
+.manager-auth-controls input,
+.manager-action-row select,
+.manager-escalation-form input,
+.manager-escalation-form select,
+.manager-escalation-form textarea {
+  min-width: 0;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--border-color, #cbd5e1);
+  border-radius: 8px;
+  font: inherit;
+  background: var(--input-bg, #fff);
+  color: inherit;
+}
+.manager-auth-controls input { flex: 1; }
+.manager-auth-controls button,
+.manager-action-row button,
+.manager-escalation-form button {
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent, #2457a7);
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.manager-auth-controls button:disabled,
+.manager-action-row button:disabled,
+.manager-escalation-form button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.manager-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.manager-metrics > div {
+  padding: 16px;
+  border: 1px solid var(--border-color, #dce3ec);
+  border-radius: 10px;
+}
+.manager-metrics span,
+.manager-obligation span {
+  display: block;
+  color: var(--muted, #64748b);
+  font-size: .88rem;
+}
+.manager-metrics strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 1.5rem;
+}
+.manager-queues {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.manager-panel { margin-bottom: 18px; }
+.manager-panel h3 { margin: 0 0 14px; }
+.manager-obligation {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--border-color, #dce3ec);
+  border-radius: 10px;
+}
+.manager-action-row { margin-top: 5px; }
+.manager-action-row select { flex: 1; }
+.manager-escalation-form {
+  display: grid;
+  gap: 9px;
+  max-width: 680px;
+}
+.manager-escalation-form textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+.manager-escalation-form button { justify-self: start; margin-top: 8px; }
+.manager-policy-notice {
+  padding: 16px;
+  border: 1px solid #d6a84b;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #614b1d;
+}
+.manager-policy-notice p { margin-bottom: 0; }
+
+@media (max-width: 800px) {
+  .manager-queues { grid-template-columns: 1fr; }
+  .manager-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .manager-workspace { padding: 16px; }
+  .manager-auth-controls,
+  .manager-action-row { align-items: stretch; flex-direction: column; }
+  .manager-heading { align-items: flex-start; }
+}

@@ -95,3 +95,37 @@ P04-V01 — Representative Workspace and Action History.
 - P04-G03: closed by mapping existing P04-V01 verification evidence.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
 - P05: authorized subject to approved entry gates.
+
+## P05 — Manager Ownership and Escalations
+
+### Scope
+P05 introduces manager-scoped unassigned and overdue queues, governed reassignment, explicit escalation creation, and durable in-app escalation records.
+
+### Customer Decisions Pending
+The following policy values have not been supplied or approved:
+- Permitted deferral durations and limits.
+- Escalation levels and triggering thresholds.
+- Escalation recipients and routing rules.
+
+No defaults have been invented. Policy-driven automatic deferrals and escalations remain inactive until these decisions are approved. The current UI exposes no deferral action.
+
+### Implementation Boundaries
+- Reassignment preserves the obligation's original due time and policy/calendar versions.
+- Escalation records are durable and idempotent for an obligation revision and escalation level.
+- Escalation creation currently requires an explicit manager action, level, and recipient.
+- Automated threshold evaluation, worker-driven escalation retries, and notification delivery are not implemented.
+- The existing workflow worker is not treated as an escalation worker.
+- The complete P05-V01 worker-interruption/retry scenario remains unverified.
+
+### Validation
+- P05 manager API tests: 8 passed.
+- Full backend suite: 158 passed.
+- Frontend TypeScript, lint, and production build: passed.
+- Alembic: one head, 4dda9388cd92.
+- Reassignment race test: exactly one concurrent assignment succeeds.
+- Out-of-scope reassignment is denied and audited.
+- Reassignment preserves the original due time.
+- Repeated identical escalation creation returns the existing alert.
+
+### Disposition
+Pending reviewer confirmation. P05-V01 is not fully closed while worker-driven escalation retry and the outstanding customer policy decisions remain unresolved.

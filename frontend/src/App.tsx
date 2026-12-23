@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from 'react'
 import IntakePanel from './IntakePanel'
+import ManagerWorkspace from './ManagerWorkspace'
 import RepWorkspace from './RepWorkspace'
 import './App.css'
 
@@ -332,6 +333,8 @@ function App() {
         </div>
 
         <RepWorkspace />
+
+        <ManagerWorkspace />
 
         <IntakePanel />
 
