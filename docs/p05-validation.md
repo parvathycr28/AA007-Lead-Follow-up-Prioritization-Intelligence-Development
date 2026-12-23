@@ -4,80 +4,113 @@ Date: 2026-12-23
 Phase: P05 — Manager Ownership and Escalations
 Requirement: AX-07
 Validation reference: P05-V01
-Branch: p05/reviewer-gap-closure
+Branch: p05/bounded-completion-final
 
 ## Validation scope
 
-This record covers the fail-closed deferral boundary, durable escalation-task queue schema, separate escalation worker infrastructure, and regression validation. Policy-dependent deferral and escalation execution remain disabled.
+This record covers bounded P05 completion under the reviewer authorization dated 2026-12-23. It reuses the accepted manager ownership, reassignment, concurrency, audit, and queue implementation, and verifies successful synthetic deferral, in-app escalation creation, and worker interruption recovery.
 
-The tests were run against the working tree on the branch above. The exact final tested commit must be recorded after all documentation and source changes are committed. The working tree was not clean during this validation.
+Synthetic values below are isolated engineering test fixtures only. They are not approved customer policies and must not be activated as production defaults. The default worker handler remains fail-closed.
+
+The exact final tested source commit and fresh archive checksum must be recorded after final source and documentation changes are committed.
+
+## Synthetic engineering test inputs
+
+| Input | Test value | Boundary |
+|---|---|---|
+| Deferral decision | One hour after the obligation's original due time | Test fixture only |
+| Escalation trigger | Obligation overdue by 30 minutes | Test fixture only |
+| Escalation level | `SYNTHETIC_LEVEL_1` / `synthetic-test-only` | Test fixture only |
+| Escalation recipient | Valid in-scope manager or representative, as required by the relevant fixture | Test fixture only |
+| Delivery | Durable in-app escalation alert record | No external delivery |
+
+These values validate bounded mechanics only. They do not establish customer-approved durations, thresholds, escalation levels, routing, or notification policy.
 
 ## Requirements and observed results
 
 | Check | Observed result | Evidence |
 |---|---|---|
-| Focused P05 manager API and worker tests | PASS — 18 passed (10 manager API, 8 worker) | `python -m pytest -q tests/test_p05_manager_api.py tests/test_p05_escalation_worker.py` |
-| Full backend regression | PASS — 168 passed | `python -m pytest -q` |
-| Python syntax checks | PASS | `python -m py_compile app/db/models/escalation_tasks.py app/p05_escalation_worker.py tests/test_p05_escalation_worker.py` |
-| Worker CLI help | PASS | `python -m app.p05_escalation_worker --help` |
-| Alembic migration heads | PASS — one head, `383a28863dce` | `alembic heads` |
-| Application database revision | PASS — `383a28863dce` | `alembic current` |
-| Test database revision | PASS — `383a28863dce` | `alembic current` against `aa007_p01_test` |
-| Frontend TypeScript | PASS | `npx tsc --noEmit` |
-| Frontend lint | PASS | `npm run lint` |
-| Frontend production build | PASS | `npm run build` |
-| Whitespace/error check | PASS | `git diff --check` |
-| Out-of-scope deferral denial | PASS — HTTP 404; obligation unchanged; denial audit recorded | `test_out_of_scope_deferral_is_denied_and_audited` |
-| Deferral without approved policy | PASS — rejected with HTTP 409; no deferral row; due time and row version unchanged; audit event recorded | `test_deferral_is_blocked_without_approved_policy` |
-| Escalation without approved policy | PASS — rejected with HTTP 409; no alert persisted | `test_escalation_api_creation_is_blocked_pending_policy_approval` |
+| Focused P05 manager API and worker regression | PASS — 19 passed | `python -m pytest -q tests/test_p05_manager_api.py tests/test_p05_escalation_worker.py` |
+| Full backend regression | PASS — 169 passed | `python -m pytest -q` |
+| Deferral persistence and idempotency | PASS — deferral decision persisted; same-key replay returned the same decision; conflicting reuse and stale version rejected | `test_manager_deferral_persists_idempotently_and_preserves_original_deadline` |
+| Deferral deadline and policy evidence | PASS — original obligation due time and calendar/policy evidence preserved; obligation version advanced to reject stale competing requests | Same deferral test |
+| Out-of-scope deferral | PASS — denied and audited; target obligation unchanged | `test_out_of_scope_deferral_is_denied_and_audited` |
+| Synthetic escalation creation | PASS — isolated service-level test creates a durable pending in-app alert for a valid in-scope recipient; public API remains fail-closed | `test_synthetic_escalation_service_creation_is_durable_idempotent_and_scoped` |
+| Escalation replay and logical identity | PASS — service-level replay returns the existing alert; conflicting recipient reuse and future-due obligation are rejected | Same synthetic escalation service test |
+| Escalation deadline evidence | PASS — original obligation deadline preserved by service-level creation | Same synthetic escalation service test |
+| Worker interruption and retry | PASS — alert committed before simulated interruption; replacement worker recovered expired lease and completed retry | `test_worker_interruption_after_alert_persistence_recovers_without_duplicate` |
+| Exactly one logical alert after worker recovery | PASS — one alert persisted for the obligation revision and level; same alert identity retained after retry | Same worker interruption test |
+| Worker recovery audit | PASS — replacement worker claim records `recovered_expired_lease=True` | Same worker interruption test |
+| Worker default policy gate | PASS — default handler remains fail-closed and creates no alert | `test_default_handler_fails_closed_without_creating_alert` |
+| Two-manager concurrent reassignment | PASS — exactly one ownership change succeeds; competing stale attempt is rejected | `test_two_managers_racing_to_assign_same_obligation` |
+| Reassignment deadline preservation and idempotency | PASS | `test_reassignment_preserves_deadline_and_policy_and_is_idempotent` |
+| Out-of-scope reassignment | PASS — denied and audited | `test_out_of_scope_reassignment_is_denied_and_audited` |
+| Python syntax checks | PASS | `python -m py_compile` for changed Python files |
+| Full backend regression | PASS — 169 passed | `python -m pytest -q` |
+| Whitespace/error check | PASS at inspection before documentation update | `git diff --check`; rerun after final edits |
+| Frontend TypeScript | Previously PASS; no frontend source changed in this bounded completion | `npx tsc --noEmit` |
+| Frontend lint | Previously PASS; no frontend source changed in this bounded completion | `npm run lint` |
+| Frontend production build | Previously PASS; no frontend source changed in this bounded completion | `npm run build` |
+| Alembic migration head | Existing P05 queue migration head `383a28863dce` | Earlier migration validation |
+| Application and test database revisions | Previously verified at `383a28863dce` | Earlier migration validation |
 
-## Corrections and boundaries
+## Corrections and implementation boundaries
 
-- Added a manager deferral API request boundary.
-- Deferral remains disabled pending approved duration, limit, and approval rules.
-- A blocked deferral request is audited and does not alter the obligation deadline or row version.
-- Escalation creation remains disabled pending approved levels, thresholds, and recipient routing.
-- The existing escalation creation and idempotency implementation is behind an unconditional rejection. Successful alert creation and replay have not been verified.
-- Added a separate durable escalation-task queue and worker module. Worker tests verify queued-task claiming, lease assignment, expired-lease recovery, retry scheduling with backoff, terminal failure at the attempt limit, worker ownership checks, and fail-closed handling.
-- The default worker handler deliberately rejects policy-dependent escalation execution because no approved escalation policy or recipient routing exists. It does not create an escalation alert or send a notification. The infrastructure tests do not establish successful escalation creation, alert replay, or exactly-one-alert behavior.
-- The cumulative gap analysis was corrected to remove the unsupported claim that repeated successful escalation creation returns an existing alert.
+### G01 — Deferral
 
-## Outstanding acceptance gaps
+- Replaced the unconditional blocked deferral path with a bounded manager-authorized deferral decision.
+- Enforces manager role, organization/team scope, explicit nonblank reason, idempotency key, expected row version, and a deferred-until value later than the original due time.
+- Persists an `ObligationDeferral` record and an audit event.
+- Same-request replay returns the existing decision; conflicting idempotency-key reuse and stale versions are rejected.
+- Advances the obligation row version to protect against stale competing requests.
+- Preserves the original obligation due time and calendar/policy evidence. The deferral decision does not silently rewrite the original deadline.
+- Out-of-scope requests are denied and audited.
 
-- P05-G01: operational deferral workflow, policy validation, atomic version checks, successful idempotent persistence, and deadline evidence.
-- P05-G02: approved and governed escalation creation, recipient validation, durable creation/replay, and delivery boundary.
-- P05-G03: worker queue, lease, retry, and expired-lease recovery infrastructure is implemented and tested. End-to-end recovery of an approved escalation through alert creation, without duplicate logical alerts, remains unverified.
-- P05-G04: complete P05-V01 evidence, including the two-manager race, out-of-scope denial, worker interruption/retry, and exactly one logical escalation alert after recovery.
+### G02 — In-app escalation
 
-## Customer and Product Lead decisions
+- The public manager escalation-creation API remains fail-closed and returns HTTP 409 until customer-approved escalation policy and recipient-routing rules are configured.
+- Isolated synthetic validation calls the underlying service directly; it does not activate the public API or production worker.
+- The service validates an overdue obligation and an active, in-scope recipient, then creates a durable pending in-app alert.
+- Logical alert identity and request fingerprint checks make same-request replay idempotent and reject conflicting reuse.
+- Audit evidence records the synthetic trigger condition, evaluation time, original due time, actor, recipient, and deadline-preservation indicator.
+- No email, SMS, WhatsApp, external provider, or autonomous customer communication is implemented or enabled.
 
-No Product Lead approval of an isolated synthetic policy has been evidenced. The instruction to proceed was not treated as policy approval.
+### G03 — Worker interruption and recovery
 
-The following decisions remain open:
-- Deferral durations, limits, and approval rules.
-- Escalation levels and thresholds.
-- Escalation recipients and routing.
-- Notification/delivery channel.
+- Retains the durable escalation task queue, lease ownership, bounded attempts, retry behavior, and audit evidence.
+- Added an integration test that persists the in-app alert after the first worker claims a task, simulates interruption before task completion, expires the lease, and processes the task with a replacement worker.
+- The retry returns the same logical alert rather than creating a duplicate, and the task completes after recovery.
+- The production default handler remains fail-closed pending approved customer policy. The successful handler is injected only by the isolated synthetic test.
 
-No unapproved operational policy has been activated.
+### G04 — P05-V01 evidence
+
+The mandatory ownership, scope, deadline, deferral, escalation, and worker-recovery scenarios are represented by the named automated tests above. These test results are submitted for independent reviewer assessment; they do not themselves constitute reviewer acceptance.
+
+## Customer and environment decisions still open
+
+- Customer-approved deferral durations, limits, and any approval rules.
+- Customer-approved escalation thresholds, levels, and triggering conditions.
+- Customer-approved recipient and routing rules.
+- Whether any external notification/delivery channel is required and, if so, its approved provider and controls.
+- Reconciliation of the previously observed `escalation_alerts.recipient_user_id` schema nullability drift.
+
+Synthetic test values must not be copied into production configuration or treated as customer policy.
 
 ## Reviewer disposition
 
-Independent review disposition remains:
+P05 remains OPEN pending independent review of the bounded completion evidence.
 
-PARTIAL IMPLEMENTATION VERIFIED — P05 OPEN.
-
-Bounded completion and independent retest are required. P05 closure and P06 progression are not claimed.
+No P05 closure, customer-policy approval, production activation of synthetic values, or P06 progression is claimed.
 
 ## Source and archive traceability
 
-- Predecessor P05 merged baseline: `f370e3ac9f0049828e222212c8569d659a618467`.
-- P05 tested implementation predecessor: `20bf41efaa3a51e13feb9736412ef467f18615f3`.
-- Reviewer-gap closure branch base: `cf0122b1eaa25cf4dbb9a03e9fc1cc58e418e3b2` (`Preserve P05 evidence archive integrity`).
-- Final tested source commit: `c8866e9a8a655fba0748754d5b6f90bdf5bb77f1` (`Add durable P05 escalation worker recovery`).
-- Fresh reviewer-gap Repomix archive: `repomix-p05-reviewer-gap-closure.xml` (159 files, 199,786 tokens, 831,600 characters; 831,813 bytes); generated from source snapshot commit `75e83b989fc5fe6d3fc47760e559711e87b03682`. Security scan: no suspicious files detected. SHA-256: `0604b5a8400ef1fbcc4d0bf99e93387aca46c8cb81c6862883cbbc21e9470420`.
-- Migration added on this branch: `383a28863dce` (`down_revision=4dda9388cd92`), creating the durable `escalation_tasks` queue.
-- Worker test cases: claim and lease; expired-lease recovery; retry backoff; maximum-attempt terminal failure; ownership protection; fail-closed default handler; transient-handler retry; invalid lease configuration.
-- Database drift observed during migration generation: live `escalation_alerts.recipient_user_id` is nullable in both application and test databases, while the existing model/migration definition is non-nullable. Both databases had zero escalation-alert rows and zero null recipients at inspection. The unrelated drift was not changed by this migration and must be reconciled separately.
-- Fresh archive for this reviewer-gap closure branch: pending final commit and regeneration.
-- Reviewer: pending independent retest.
+- P05 bounded-completion branch base: `715495bdf147dfa466edb25e0cdb2aa4aaa275f0` (`Merge pull request #9 from parvathycr28/p05/reviewer-gap-closure`).
+- Current working branch: `p05/bounded-completion-final`.
+- Exact tested source commit: pending final commit.
+- Predecessor P05 worker/evidence source: `75e83b989fc5fe6d3fc47760e559711e87b03682`.
+- Existing reviewer-gap archive: `repomix-p05-reviewer-gap-closure.xml`; SHA-256 `0604b5a8400ef1fbcc4d0bf99e93387aca46c8cb81c6862883cbbc21e9470420`. This archive predates the bounded-completion changes and is not the final archive.
+- Fresh final Repomix archive and SHA-256: pending final source commit and regeneration.
+- Existing queue migration: `383a28863dce` (`down_revision=4dda9388cd92`).
+- Backend regression after bounded-completion changes: 169 passed.
+- Reviewer: FDE Engineering Review.
+- Reviewer disposition/date: pending independent retest.
