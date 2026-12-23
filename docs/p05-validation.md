@@ -69,6 +69,6 @@ Bounded completion and independent retest are required. P05 closure and P06 prog
 
 - Predecessor P05 merged baseline: `f370e3ac9f0049828e222212c8569d659a618467`.
 - P05 tested implementation predecessor: `20bf41efaa3a51e13feb9736412ef467f18615f3`.
-- Final tested commit: to be recorded after committing the validated working tree.
+- Final tested source commit: `5e00315d7de232275543ddb6ac9215af32560d0d` (`Add fail-closed P05 deferral boundary and validation`).
 - Fresh sanitized Repomix archive and SHA-256: to be generated from the final committed revision.
 - Reviewer: pending independent retest.
