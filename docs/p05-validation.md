@@ -70,5 +70,5 @@ Bounded completion and independent retest are required. P05 closure and P06 prog
 - Predecessor P05 merged baseline: `f370e3ac9f0049828e222212c8569d659a618467`.
 - P05 tested implementation predecessor: `20bf41efaa3a51e13feb9736412ef467f18615f3`.
 - Final tested source commit: `5e00315d7de232275543ddb6ac9215af32560d0d` (`Add fail-closed P05 deferral boundary and validation`).
-- Fresh sanitized Repomix archive and SHA-256: to be generated from the final committed revision.
+- Fresh sanitized Repomix archive: `repomix-p05-bounded-completion.xml` (155 files, 191,271 tokens, 795,366 characters); generated from evidence/source snapshot commit `080e79c0ab194299a92ec616b60f0e1dff65c1d3`. SHA-256: `e2ffecf57b103c4028890e7b82b0872b5d7331760002ee71b706e6d09daa65b9`.
 - Reviewer: pending independent retest.
