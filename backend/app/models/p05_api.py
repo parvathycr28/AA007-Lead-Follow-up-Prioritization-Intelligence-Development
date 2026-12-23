@@ -78,3 +78,27 @@ class P05EscalationResponse(BaseModel):
     recipient_user_id: str
     created_at: datetime
     delivered_at: datetime | None
+
+
+
+class P05DeferralRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deferred_until: datetime
+    reason: str = Field(min_length=1, max_length=500)
+    expected_row_version: int = Field(ge=1)
+    idempotency_key: str = Field(min_length=1, max_length=150)
+
+    @field_validator("deferred_until")
+    @classmethod
+    def deferred_until_must_be_timezone_aware(cls, value):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Deferred time must include a timezone.")
+        return value
+
+    @field_validator("reason", "idempotency_key")
+    @classmethod
+    def values_must_not_be_blank(cls, value):
+        if not value.strip():
+            raise ValueError("Value must not be blank.")
+        return value

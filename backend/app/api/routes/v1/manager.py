@@ -13,6 +13,7 @@ from app.models.p05_api import (
     P05TeamRepresentativeResponse,
     P05EscalationCreateRequest,
     P05EscalationResponse,
+    P05DeferralRequest,
 )
 from app.security.authentication import get_current_user
 from app.services.p05_manager_service import P05ManagerService
@@ -174,3 +175,26 @@ def list_escalations(
         )
         for alert in alerts
     ]
+
+
+
+@router.post("/obligations/{obligation_id}/defer")
+def defer_obligation(
+    obligation_id: UUID,
+    request: P05DeferralRequest,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    require_manager(user)
+
+    from app.services.p05_deferral_service import P05DeferralService
+
+    return P05DeferralService.defer(
+        db=db,
+        manager=user,
+        obligation_id=obligation_id,
+        deferred_until=request.deferred_until,
+        reason=request.reason,
+        expected_row_version=request.expected_row_version,
+        idempotency_key=request.idempotency_key,
+    )
