@@ -6,3 +6,5 @@ repomix-p04-validation.xml.sha256 -text
 # Preserve P05 evidence archive bytes exactly.
 repomix-p05-bounded-completion.xml -text
 repomix-p05-bounded-completion.xml.sha256 -text
+repomix-p05-reviewer-gap-closure.xml -text
+repomix-p05-reviewer-gap-closure.xml.sha256 -text
