@@ -98,9 +98,19 @@ Synthetic test values must not be copied into production configuration or treate
 
 ## Reviewer disposition
 
-P05 remains OPEN pending independent review of the bounded completion evidence.
+**Final disposition: PASS WITH ACCEPTED LIMITATIONS — P05 CLOSED.**
 
-No P05 closure, customer-policy approval, production activation of synthetic values, or P06 progression is claimed.
+- Reviewer: FDE Engineering Review.
+- Review date: 2026-12-23.
+- Exact tested implementation commit: `639d067bc0cc0086a4f37ff6beb48bd2de33663c`.
+- Evidence commit: `3f9e87e9e816b60c09ebd9d307a4ec23bb0d29e5`.
+- Merged main commit: `874fd12856f61efe4f283aacca6898295c9797d9`.
+- P05-G05 deferral eligibility and policy enforcement: accepted limitation; correction deferred to later hardening/qualification.
+- `escalation_alerts.recipient_user_id` nullability drift: retained for later database qualification.
+- P05 corrective development: closed; no further P05 cycle requested.
+- P06: authorized subject to published entry gates.
+
+Synthetic test values are not approved customer policy and must not be activated in production. Unrestricted customer deferral use remains restricted until eligibility enforcement and approved policy limits are implemented and verified.
 
 ## Source and archive traceability
 
@@ -113,7 +123,7 @@ No P05 closure, customer-policy approval, production activation of synthetic val
 - Existing queue migration: `383a28863dce` (`down_revision=4dda9388cd92`).
 - Backend regression after bounded-completion changes: 169 passed.
 - Reviewer: FDE Engineering Review.
-- Reviewer disposition/date: pending independent retest; P05 remains OPEN.
+- Reviewer disposition/date: PASS WITH ACCEPTED LIMITATIONS — P05 CLOSED; FDE Engineering Review, 2026-12-23.
 
 - Fresh final archive SHA-256: `fc60ce5e0f901c79428f81fcd567fe0a88f287d2ca386741a1a61535add8a4aa`.
 - Archive source snapshot: `639d067bc0cc0086a4f37ff6beb48bd2de33663c`.

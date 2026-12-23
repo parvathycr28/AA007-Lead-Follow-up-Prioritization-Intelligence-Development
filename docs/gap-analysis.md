@@ -94,8 +94,8 @@ P04-V01 — Representative Workspace and Action History.
 - P04-G02: closed by exact source-revision reconciliation.
 - P04-G03: closed by mapping existing P04-V01 verification evidence.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
-- P05: BOUNDED COMPLETION IMPLEMENTED; INDEPENDENT REVIEW PENDING — P05 OPEN.
-- P06: not authorized; P05 acceptance remains outstanding.
+- P05: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-23).
+- P06: AUTHORIZED — SUBJECT TO PUBLISHED ENTRY GATES and standard phase validation.
 
 ## P05 — Manager Ownership and Escalations
 
@@ -150,7 +150,7 @@ Synthetic values used by isolated engineering tests are not approved customer po
 - The test persists an in-app alert, simulates interruption before task completion, expires the first worker's lease, and lets a replacement worker retry. The retry returns the same logical alert; exactly one alert remains and the task completes.
 - The successful alert handler is injected only in the isolated synthetic test. This does not enable the default production worker or authorize customer-policy execution.
 
-### P05-G04 — P05-V01 mandatory evidence: TEST SCENARIOS COVERED; REVIEWER DISPOSITION PENDING
+### P05-G04 — P05-V01 mandatory evidence: VERIFIED — ACCEPTED
 
 The following mandatory scenarios have automated evidence:
 
@@ -162,7 +162,7 @@ The following mandatory scenarios have automated evidence:
 - Synthetic service-level escalation creation validates recipient scope and persists one logical in-app alert; the public API remains fail-closed: `test_synthetic_escalation_service_creation_is_durable_idempotent_and_scoped`.
 - Worker interruption/retry recovers the expired lease and retains exactly one logical alert: `test_worker_interruption_after_alert_persistence_recovers_without_duplicate`.
 
-These tests provide evidence for independent review. P05 remains open until the reviewer confirms acceptance.
+The reviewer accepted this evidence in the final independent engineering review dated 2026-12-23. P05-V01 is accepted.
 
 ### Current validation evidence
 
@@ -179,6 +179,38 @@ These tests provide evidence for independent review. P05 remains open until the 
 - The default worker handler remains fail-closed.
 - The previously observed schema drift remains documented: live `escalation_alerts.recipient_user_id` is nullable while the model and original migration declare it non-nullable. This unrelated drift was not changed by bounded completion.
 
+### P05-G05 — Deferral eligibility and approved-policy enforcement: ACCEPTED LIMITATION
+
+- **Finding:** The public deferral path does not fully prevent deferrals against terminal-state obligations or enforce customer-approved deferral-duration limits.
+- **Risk:** An authorized manager could record an inappropriate deferral decision before the required eligibility and policy restrictions are established.
+- **Existing safeguards:** Manager authorization, organization/team scope checks, row-version protection, idempotency, audit history, and preservation of the original obligation deadline.
+- **Proposed correction:** Engineering must add and verify terminal-state eligibility checks and enforce configured, customer-approved deferral duration and limit rules before unrestricted customer use.
+- **Owner:** Engineering — implementation and verification; Product Lead/customer — definition and approval of applicable policy values.
+- **Release restriction:** Do not qualify or activate unrestricted deferral behavior for customer production use until the eligibility correction is implemented and verified and the applicable customer policy is approved.
+- **Disposition:** ACCEPTED LIMITATION — DEFERRED CORRECTION, as explicitly accepted by FDE Engineering Review on 2026-12-23.
+- **Phase treatment:** No further P05 corrective development cycle is required solely for this accepted limitation. Track resolution during the appropriate later hardening or qualification work.
+
+### P05 database qualification item — escalation recipient nullability drift
+
+- **Finding:** The live `escalation_alerts.recipient_user_id` column is nullable, while the application model and original migration declare it non-nullable.
+- **Risk:** Schema and model disagreement can cause inconsistent assumptions and future migration or persistence failures.
+- **Proposed correction:** Engineering/database owner must inspect the live schema, model, migration history, and existing data; determine the intended nullability; then prepare and validate a controlled reconciliation migration if required.
+- **Owner:** Engineering / database qualification.
+- **Release treatment:** Retain this item for database qualification. Do not make an unverified or destructive schema change as part of P05 closure.
+- **Disposition:** Open qualification item; does not independently block P05 acceptance.
+
 ### P05 disposition
 
-P05 remains OPEN pending independent reviewer retest and disposition. The bounded synthetic tests do not approve customer policy or authorize production activation of synthetic values. P06 is not authorized until P05 acceptance.
+**PASS WITH ACCEPTED LIMITATIONS — CLOSED.**
+
+- Reviewer: FDE Engineering Review.
+- Review date: 2026-12-23.
+- Exact tested implementation: `639d067bc0cc0086a4f37ff6beb48bd2de33663c`.
+- Evidence commit: `3f9e87e9e816b60c09ebd9d307a4ec23bb0d29e5`.
+- Merged main commit: `874fd12856f61efe4f283aacca6898295c9797d9`.
+- P05 corrective development: CLOSED.
+- P05-G05 and customer-policy restrictions: retained as accepted limitations/open release restrictions.
+- Schema nullability drift: retained for later database qualification.
+- P06: AUTHORIZED, subject to published entry gates.
+
+Synthetic test values do not constitute approved customer policy and must not be activated in production.
