@@ -117,27 +117,12 @@ def create_escalation(
     user: AppUser = Depends(get_current_user),
 ):
     require_manager(user)
-
-    from app.services.p05_escalation_service import P05EscalationService
-
-    alert = P05EscalationService.create_alert(
-        db,
-        user,
-        obligation_id,
-        request.level,
-        request.recipient_user_id,
-        request.payload,
-    )
-
-    return P05EscalationResponse(
-        id=str(alert.id),
-        obligation_id=str(alert.obligation_id),
-        obligation_revision=alert.obligation_revision,
-        level=alert.level,
-        status=alert.status,
-        recipient_user_id=str(alert.recipient_user_id),
-        created_at=alert.created_at,
-        delivered_at=alert.delivered_at,
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Escalation creation is unavailable until customer-approved "
+            "escalation policy and routing rules are configured."
+        ),
     )
 
 

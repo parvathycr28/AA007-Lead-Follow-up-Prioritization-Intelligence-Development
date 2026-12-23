@@ -332,6 +332,100 @@ def test_process_one_task_schedules_retry_after_transient_handler_failure(
     assert audit.evidence["retryable"] is True
 
 
+def test_worker_interruption_after_alert_persistence_recovers_without_duplicate(
+    p01_db_session,
+):
+    from app.services.p05_escalation_service import P05EscalationService
+
+    task_id, manager_id, organization_id = create_task_fixture(p01_db_session)
+
+    task = p01_db_session.get(EscalationTask, task_id)
+    obligation = p01_db_session.get(Obligation, task.obligation_id)
+
+    # Deterministic synthetic trigger: overdue by 30 minutes.
+    original_due_at = datetime.now(timezone.utc) - timedelta(minutes=30)
+    obligation.due_at = original_due_at
+    p01_db_session.commit()
+
+    def persist_in_app_alert(task):
+        manager = p01_db_session.get(AppUser, task.triggered_by_user_id)
+        return P05EscalationService.create_alert(
+            db=p01_db_session,
+            manager=manager,
+            obligation_id=task.obligation_id,
+            level=task.level,
+            recipient_user_id=task.recipient_user_id,
+            payload=task.payload,
+        )
+
+    # Worker A claims the task and persists the alert.
+    claimed_id = claim_task(
+        p01_db_session,
+        worker_id="interrupted-worker",
+        lease_seconds=1,
+    )
+    assert claimed_id == task_id
+
+    task = p01_db_session.get(EscalationTask, task_id)
+    first_alert = persist_in_app_alert(task)
+    first_alert_id = first_alert.id
+
+    # Simulate a process crash after alert commit but before complete_task.
+    task = p01_db_session.get(EscalationTask, task_id)
+    assert task.status == "running"
+    assert task.locked_by == "interrupted-worker"
+    task.locked_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+    p01_db_session.commit()
+
+    # Worker B recovers the expired lease and retries the same logical alert.
+    processed = process_one_task(
+        p01_db_session,
+        worker_id="replacement-worker",
+        handler=persist_in_app_alert,
+        lease_seconds=1,
+    )
+    assert processed is True
+
+    recovered_task = p01_db_session.get(EscalationTask, task_id)
+    assert recovered_task.status == "completed"
+    assert recovered_task.attempts == 2
+    assert recovered_task.locked_by is None
+    assert recovered_task.completed_at is not None
+
+    alerts = p01_db_session.scalars(
+        select(EscalationAlert).where(
+            EscalationAlert.organization_id == organization_id,
+            EscalationAlert.obligation_id == obligation.id,
+            EscalationAlert.obligation_revision == task.obligation_revision,
+            EscalationAlert.level == task.level,
+        )
+    ).all()
+    assert len(alerts) == 1
+    assert alerts[0].id == first_alert_id
+    assert alerts[0].recipient_user_id == task.recipient_user_id
+
+    persisted_obligation = p01_db_session.get(Obligation, obligation.id)
+    assert persisted_obligation.due_at == original_due_at
+
+    recovery_audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == str(task_id),
+            AuditEvent.action == "obligation.escalation_task.claimed",
+            AuditEvent.evidence["worker_id"].astext == "replacement-worker",
+        )
+    )
+    assert recovery_audit is not None
+    assert recovery_audit.evidence["recovered_expired_lease"] is True
+
+    alert_audits = p01_db_session.scalars(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == str(first_alert_id),
+            AuditEvent.action == "obligation.escalation.created",
+        )
+    ).all()
+    assert len(alert_audits) == 1
+
+
 def test_run_worker_rejects_nonpositive_lease_without_database_access():
     with pytest.raises(ValueError, match="lease_seconds"):
         run_worker(once=True, lease_seconds=0)

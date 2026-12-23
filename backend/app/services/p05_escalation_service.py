@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -40,12 +41,6 @@ class P05EscalationService:
         if actor.team_id is None:
             raise HTTPException(403, "The initiating user must belong to a team.")
 
-        raise HTTPException(
-            409,
-            "Escalation creation is disabled until escalation levels, "
-            "thresholds, and recipient-routing rules are approved.",
-        )
-
         if not level or not level.strip() or len(level) > 50:
             raise HTTPException(422, "A valid explicit escalation level is required.")
 
@@ -64,6 +59,15 @@ class P05EscalationService:
             )
             if obligation is None:
                 raise HTTPException(404, "Obligation not found.")
+
+            # Bounded trigger for P05: an obligation must already be overdue.
+            # Customer-specific thresholds remain an open configuration decision.
+            now = datetime.now(timezone.utc)
+            if obligation.due_at > now:
+                raise HTTPException(
+                    409,
+                    "The obligation has not reached the overdue escalation condition.",
+                )
 
             recipient = db.scalar(
                 select(AppUser).where(
@@ -132,8 +136,11 @@ class P05EscalationService:
                     evidence={
                         "operation": "p05_escalation_creation",
                         "request_fingerprint": fingerprint,
+                        "trigger_condition": "SYNTHETIC_OVERDUE",
+                        "trigger_evaluated_at": now.isoformat(),
                         "obligation_due_at": obligation.due_at.isoformat(),
                         "initiating_user_id": str(actor.id),
+                        "original_deadline_preserved": True,
                     },
                     correlation_id=str(obligation.id),
                     idempotency_key=(

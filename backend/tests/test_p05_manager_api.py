@@ -396,117 +396,262 @@ def test_two_managers_racing_to_assign_same_obligation(
 
 
 
-def test_escalation_api_creation_is_blocked_pending_policy_approval(
+def test_synthetic_escalation_service_creation_is_durable_idempotent_and_scoped(
     api_client, p01_db_session
 ):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import HTTPException
     from app.db.models.manager import EscalationAlert
-
-    organization, team = create_scope(p01_db_session, "P05 Escalation Policy Org")
-    manager, manager_token = create_user(
-        p01_db_session, organization, team, "p05-escalation-policy-manager", "manager"
-    )
-    recipient, _ = create_user(
-        p01_db_session, organization, team, "p05-escalation-policy-recipient"
-    )
-    _, obligation = create_obligation(p01_db_session, manager, "ESC_POLICY")
-    obligation_id = str(obligation.id)
-    p01_db_session.commit()
-
-    response = api_client.post(
-        f"/api/v1/manager/obligations/{obligation_id}/escalations",
-        json={
-            "level": "UNAPPROVED_LEVEL",
-            "recipient_user_id": str(recipient.id),
-            "payload": {"reason": "Attempt before policy approval"},
-        },
-        headers=auth(manager_token),
-    )
-
-    assert response.status_code == 409, response.text
-    assert "until escalation levels" in response.json()["detail"]
-
-    listed = api_client.get(
-        "/api/v1/manager/escalations",
-        headers=auth(manager_token),
-    )
-    assert listed.status_code == 200, listed.text
-    assert not [
-        alert for alert in listed.json()
-        if alert["obligation_id"] == obligation_id
-    ]
-
-    count = p01_db_session.query(EscalationAlert).filter_by(
-        organization_id=organization.id,
-        obligation_id=obligation.id,
-    ).count()
-    assert count == 0
-
-
-
-def test_deferral_is_blocked_without_approved_policy(
-    api_client, p01_db_session
-):
-    from app.db.models.manager import ObligationDeferral
+    from app.services.p05_escalation_service import P05EscalationService
 
     organization, team = create_scope(
-        p01_db_session, "P05 Deferral Policy Org"
+        p01_db_session, "P05 Synthetic Escalation Org"
     )
     manager, manager_token = create_user(
         p01_db_session,
         organization,
         team,
-        "p05-deferral-policy-manager",
+        "p05-escalation-initiator",
+        "manager",
+    )
+    recipient, _ = create_user(
+        p01_db_session,
+        organization,
+        team,
+        "p05-escalation-recipient",
         "manager",
     )
     _, obligation = create_obligation(
-        p01_db_session, manager, "DEFERRAL_POLICY"
+        p01_db_session, manager, "ESC_SYNTHETIC"
+    )
+
+    original_due_at = datetime.now(timezone.utc) - timedelta(minutes=30)
+    obligation.due_at = original_due_at
+    p01_db_session.commit()
+
+    # Public API remains blocked until customer policy is approved.
+    api_response = api_client.post(
+        f"/api/v1/manager/obligations/{obligation.id}/escalations",
+        json={
+            "level": "SYNTHETIC_LEVEL_1",
+            "recipient_user_id": str(recipient.id),
+            "payload": {"test_fixture": True},
+        },
+        headers=auth(manager_token),
+    )
+    assert api_response.status_code == 409, api_response.text
+
+    # Isolated synthetic validation exercises the service directly.
+    alert = P05EscalationService.create_alert(
+        p01_db_session,
+        manager,
+        obligation.id,
+        "SYNTHETIC_LEVEL_1",
+        recipient.id,
+        {
+            "test_fixture": True,
+            "trigger": "synthetic_overdue",
+        },
+    )
+    alert_id = alert.id
+
+    assert alert.status == "pending"
+    assert alert.recipient_user_id == recipient.id
+    assert alert.payload["test_fixture"] is True
+
+    # Same logical request returns the existing alert.
+    replay = P05EscalationService.create_alert(
+        p01_db_session,
+        manager,
+        obligation.id,
+        "SYNTHETIC_LEVEL_1",
+        recipient.id,
+        {
+            "test_fixture": True,
+            "trigger": "synthetic_overdue",
+        },
+    )
+    assert replay.id == alert_id
+
+    # Conflicting recipient cannot reuse the same logical alert identity.
+    try:
+        P05EscalationService.create_alert(
+            p01_db_session,
+            manager,
+            obligation.id,
+            "SYNTHETIC_LEVEL_1",
+            manager.id,
+            {
+                "test_fixture": True,
+                "trigger": "synthetic_overdue",
+            },
+        )
+        raise AssertionError("Conflicting alert identity was accepted.")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+
+    p01_db_session.expire_all()
+    persisted_obligation = p01_db_session.get(Obligation, obligation.id)
+    assert persisted_obligation.due_at == original_due_at
+
+    alerts = p01_db_session.scalars(
+        select(EscalationAlert).where(
+            EscalationAlert.organization_id == organization.id,
+            EscalationAlert.obligation_id == obligation.id,
+        )
+    ).all()
+    assert len(alerts) == 1
+    assert alerts[0].id == alert_id
+    assert alerts[0].recipient_user_id == recipient.id
+    assert alerts[0].status == "pending"
+
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.organization_id == organization.id,
+            AuditEvent.entity_id == str(alert_id),
+            AuditEvent.action == "obligation.escalation.created",
+        )
+    )
+    assert audit is not None
+    assert audit.evidence["trigger_condition"] == "SYNTHETIC_OVERDUE"
+    assert audit.evidence["original_deadline_preserved"] is True
+
+    # A future-due obligation does not satisfy the synthetic trigger.
+    _, future_obligation = create_obligation(
+        p01_db_session, manager, "ESC_NOT_OVERDUE"
+    )
+    p01_db_session.commit()
+
+    try:
+        P05EscalationService.create_alert(
+            p01_db_session,
+            manager,
+            future_obligation.id,
+            "SYNTHETIC_LEVEL_1",
+            recipient.id,
+            {"test_fixture": True},
+        )
+        raise AssertionError("A future-due obligation was escalated.")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+
+
+def test_manager_deferral_persists_idempotently_and_preserves_original_deadline(
+    api_client, p01_db_session
+):
+    from app.db.models.manager import ObligationDeferral
+
+    organization, team = create_scope(
+        p01_db_session, "P05 Deferral Success Org"
+    )
+    manager, manager_token = create_user(
+        p01_db_session,
+        organization,
+        team,
+        "p05-deferral-success-manager",
+        "manager",
+    )
+    _, obligation = create_obligation(
+        p01_db_session, manager, "DEFERRAL_SUCCESS"
     )
 
     original_due_at = obligation.due_at
     original_row_version = obligation.row_version
+    original_calendar_id = obligation.calendar_id
+    original_calendar_version = obligation.calendar_version
+    original_policy_id = obligation.policy_id
+    original_policy_version = obligation.policy_version
     obligation_id = str(obligation.id)
+
+    deferred_until = original_due_at + timedelta(hours=1)
+    request_payload = {
+        "deferred_until": deferred_until.isoformat(),
+        "reason": "Synthetic P05 validation deferral",
+        "expected_row_version": original_row_version,
+        "idempotency_key": "p05-deferral-success-once",
+    }
     p01_db_session.commit()
 
     response = api_client.post(
         f"/api/v1/manager/obligations/{obligation_id}/defer",
-        json={
-            "deferred_until": (
-                datetime.now(timezone.utc) + timedelta(days=1)
-            ).isoformat(),
-            "reason": "Requested manager deferral",
-            "expected_row_version": original_row_version,
-            "idempotency_key": "p05-deferral-policy-request-1",
-        },
+        json=request_payload,
         headers=auth(manager_token),
     )
 
-    assert response.status_code == 409, response.text
-    assert "until permitted durations" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["obligation_id"] == obligation_id
+    assert body["reason"] == request_payload["reason"]
+    assert body["row_version"] == original_row_version
 
     p01_db_session.expire_all()
     persisted = p01_db_session.get(Obligation, obligation.id)
 
     assert persisted.due_at == original_due_at
-    assert persisted.row_version == original_row_version
+    assert persisted.row_version == original_row_version + 1
+    assert persisted.calendar_id == original_calendar_id
+    assert persisted.calendar_version == original_calendar_version
+    assert persisted.policy_id == original_policy_id
+    assert persisted.policy_version == original_policy_version
 
-    deferral_count = p01_db_session.query(ObligationDeferral).filter_by(
-        organization_id=organization.id,
-        obligation_id=obligation.id,
-    ).count()
-    assert deferral_count == 0
+    decisions = p01_db_session.scalars(
+        select(ObligationDeferral).where(
+            ObligationDeferral.organization_id == organization.id,
+            ObligationDeferral.obligation_id == obligation.id,
+        )
+    ).all()
+    assert len(decisions) == 1
+    assert decisions[0].previous_due_at == original_due_at
+    assert decisions[0].deferred_until == deferred_until
+    assert decisions[0].reason == request_payload["reason"]
+    assert decisions[0].actor_id == manager.id
 
-    blocked_event = p01_db_session.scalar(
+    audit = p01_db_session.scalar(
         select(AuditEvent).where(
             AuditEvent.organization_id == organization.id,
-            AuditEvent.entity_id == obligation_id,
-            AuditEvent.action == "obligation.deferral.blocked",
+            AuditEvent.entity_id == body["id"],
+            AuditEvent.action == "obligation.deferral.created",
         )
     )
-    assert blocked_event is not None
-    assert (
-        blocked_event.evidence["reason"]
-        == "DEFERRAL_POLICY_NOT_APPROVED"
+    assert audit is not None
+    assert audit.evidence["deadline_mutated"] is False
+    assert audit.evidence["policy_version"] == original_policy_version
+
+    retry = api_client.post(
+        f"/api/v1/manager/obligations/{obligation_id}/defer",
+        json=request_payload,
+        headers=auth(manager_token),
     )
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["id"] == body["id"]
+
+    conflict_payload = {
+        **request_payload,
+        "reason": "Conflicting reuse of the same key",
+    }
+    conflict = api_client.post(
+        f"/api/v1/manager/obligations/{obligation_id}/defer",
+        json=conflict_payload,
+        headers=auth(manager_token),
+    )
+    assert conflict.status_code == 409
+
+    stale_payload = {
+        **request_payload,
+        "idempotency_key": "p05-deferral-stale-version",
+    }
+    stale = api_client.post(
+        f"/api/v1/manager/obligations/{obligation_id}/defer",
+        json=stale_payload,
+        headers=auth(manager_token),
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "STALE_UPDATE"
+
+    assert p01_db_session.query(ObligationDeferral).filter_by(
+        organization_id=organization.id,
+        obligation_id=obligation.id,
+    ).count() == 1
 
 
 def test_out_of_scope_deferral_is_denied_and_audited(
