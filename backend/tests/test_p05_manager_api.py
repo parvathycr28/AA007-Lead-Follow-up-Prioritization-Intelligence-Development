@@ -440,3 +440,135 @@ def test_escalation_api_creation_is_blocked_pending_policy_approval(
         obligation_id=obligation.id,
     ).count()
     assert count == 0
+
+
+
+def test_deferral_is_blocked_without_approved_policy(
+    api_client, p01_db_session
+):
+    from app.db.models.manager import ObligationDeferral
+
+    organization, team = create_scope(
+        p01_db_session, "P05 Deferral Policy Org"
+    )
+    manager, manager_token = create_user(
+        p01_db_session,
+        organization,
+        team,
+        "p05-deferral-policy-manager",
+        "manager",
+    )
+    _, obligation = create_obligation(
+        p01_db_session, manager, "DEFERRAL_POLICY"
+    )
+
+    original_due_at = obligation.due_at
+    original_row_version = obligation.row_version
+    obligation_id = str(obligation.id)
+    p01_db_session.commit()
+
+    response = api_client.post(
+        f"/api/v1/manager/obligations/{obligation_id}/defer",
+        json={
+            "deferred_until": (
+                datetime.now(timezone.utc) + timedelta(days=1)
+            ).isoformat(),
+            "reason": "Requested manager deferral",
+            "expected_row_version": original_row_version,
+            "idempotency_key": "p05-deferral-policy-request-1",
+        },
+        headers=auth(manager_token),
+    )
+
+    assert response.status_code == 409, response.text
+    assert "until permitted durations" in response.json()["detail"]
+
+    p01_db_session.expire_all()
+    persisted = p01_db_session.get(Obligation, obligation.id)
+
+    assert persisted.due_at == original_due_at
+    assert persisted.row_version == original_row_version
+
+    deferral_count = p01_db_session.query(ObligationDeferral).filter_by(
+        organization_id=organization.id,
+        obligation_id=obligation.id,
+    ).count()
+    assert deferral_count == 0
+
+    blocked_event = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.organization_id == organization.id,
+            AuditEvent.entity_id == obligation_id,
+            AuditEvent.action == "obligation.deferral.blocked",
+        )
+    )
+    assert blocked_event is not None
+    assert (
+        blocked_event.evidence["reason"]
+        == "DEFERRAL_POLICY_NOT_APPROVED"
+    )
+
+
+def test_out_of_scope_deferral_is_denied_and_audited(
+    api_client, p01_db_session
+):
+    organization, team_a = create_scope(
+        p01_db_session, "P05 Deferral Scope Org"
+    )
+    team_b = Team(organization_id=organization.id, name="P05 Deferral Other Team")
+    p01_db_session.add(team_b)
+    p01_db_session.flush()
+
+    manager, manager_token = create_user(
+        p01_db_session,
+        organization,
+        team_a,
+        "p05-deferral-scope-manager",
+        "manager",
+    )
+    rep_b, _ = create_user(
+        p01_db_session,
+        organization,
+        team_b,
+        "p05-deferral-scope-rep",
+    )
+    _, target = create_obligation(
+        p01_db_session, rep_b, "DEFERRAL_SCOPE"
+    )
+
+    target_id = target.id
+    original_due_at = target.due_at
+    original_row_version = target.row_version
+    p01_db_session.commit()
+
+    response = api_client.post(
+        f"/api/v1/manager/obligations/{target_id}/defer",
+        json={
+            "deferred_until": (
+                datetime.now(timezone.utc) + timedelta(days=1)
+            ).isoformat(),
+            "reason": "Out-of-scope deferral attempt",
+            "expected_row_version": original_row_version,
+            "idempotency_key": "p05-out-of-scope-deferral",
+        },
+        headers=auth(manager_token),
+    )
+
+    assert response.status_code == 404
+
+    p01_db_session.expire_all()
+    persisted = p01_db_session.get(Obligation, target_id)
+    assert persisted.due_at == original_due_at
+    assert persisted.row_version == original_row_version
+
+    audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.organization_id == organization.id,
+            AuditEvent.actor_id == manager.id,
+            AuditEvent.action == "obligation.deferral.denied",
+            AuditEvent.entity_id == str(target_id),
+        )
+    )
+    assert audit is not None
+    assert audit.team_id == team_a.id
+    assert audit.evidence["reason"] == "OUT_OF_SCOPE_OR_NOT_FOUND"

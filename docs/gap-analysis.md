@@ -94,38 +94,81 @@ P04-V01 — Representative Workspace and Action History.
 - P04-G02: closed by exact source-revision reconciliation.
 - P04-G03: closed by mapping existing P04-V01 verification evidence.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
-- P05: authorized subject to approved entry gates.
+- P05: PARTIAL IMPLEMENTATION VERIFIED — P05 OPEN.
+- P06: not authorized; P05 acceptance remains outstanding.
 
 ## P05 — Manager Ownership and Escalations
 
 ### Scope
-P05 introduces manager-scoped unassigned and overdue queues, governed reassignment, explicit escalation creation, and durable in-app escalation records.
 
-### Customer Decisions Pending
+P05 addresses manager-scoped unassigned and overdue queues, governed reassignment, obligation deferral, and durable in-app escalation records. Operational deferral and escalation policy behavior must remain disabled until the required customer decisions are approved.
+
+### Customer decisions pending
+
 The following policy values have not been supplied or approved:
-- Permitted deferral durations and limits.
+
+- Permitted deferral durations, limits, and approval rules.
 - Escalation levels and triggering thresholds.
 - Escalation recipients and routing rules.
+- Notification and delivery channel.
 
-No defaults have been invented. Policy-driven automatic deferrals and escalations remain inactive until these decisions are approved. The current UI exposes no deferral action.
+No production defaults or synthetic policy values have been authorized. The user's instruction to proceed is not Product Lead approval of a synthetic policy.
 
-### Implementation Boundaries
-- Reassignment preserves the obligation's original due time and policy/calendar versions.
-- Escalation records are durable and idempotent for an obligation revision and escalation level.
-- Escalation creation currently requires an explicit manager action, level, and recipient.
-- Automated threshold evaluation, worker-driven escalation retries, and notification delivery are not implemented.
-- The existing workflow worker is not treated as an escalation worker.
-- The complete P05-V01 worker-interruption/retry scenario remains unverified.
+### Implementation boundaries and gap register
 
-### Validation
-- P05 manager API tests: 8 passed.
-- Full backend suite: 158 passed.
-- Frontend TypeScript, lint, and production build: passed.
-- Alembic: one head, 4dda9388cd92.
-- Reassignment race test: exactly one concurrent assignment succeeds.
+**P05-G01 — Explicit deferral workflow: OPEN**
+
+- Added a manager API request boundary for deferral.
+- The endpoint checks manager access and team scope.
+- Requests are audited and return HTTP 409 while deferral policy is unapproved.
+- The blocked request does not create an `ObligationDeferral` record or change the obligation due time or row version.
+- Focused test verifies the blocked behavior and audit evidence.
+- This is not an operational deferral workflow. Approved duration/limit rules, atomic version-checked persistence, successful idempotent deferral, and preservation of original deadline evidence remain unimplemented or unverified.
+- The UI does not expose a deferral action.
+
+**P05-G02 — Governed escalation execution: OPEN / DISABLED**
+
+- Escalation creation is explicitly rejected with HTTP 409 pending approved levels, thresholds, and recipient-routing rules.
+- No escalation alert is created by the current API path.
+- The persistence model and intended idempotency logic exist behind the fail-closed guard, but successful creation and replay have not been demonstrated.
+- Do not describe escalation creation as currently operational or claim that repeated creation returns an existing alert.
+- Customer-facing automated escalation and notification delivery remain disabled.
+
+**P05-G03 — Worker interruption recovery: OPEN**
+
+- The existing workflow worker processes scoring workflow jobs; it is not an escalation worker.
+- No distinct durable escalation task execution and recovery path has been validated.
+- Interrupted escalation execution followed by retry, without duplicate logical alerts, remains unimplemented or unverified.
+
+**P05-G04 — Complete P05-V01: OPEN**
+
+The previously verified manager reassignment scenarios remain recorded:
+
+- Two-manager reassignment race: exactly one concurrent assignment succeeds.
 - Out-of-scope reassignment is denied and audited.
 - Reassignment preserves the original due time.
-- Repeated identical escalation creation returns the existing alert.
+- Reassignment idempotency and scope controls remain part of the previously tested implementation.
+
+The complete P05-V01 acceptance scenario is not closed. Worker interruption/retry and evidence of exactly one logical escalation alert after recovery remain outstanding. Successful escalation creation/replay also remains blocked by the unapproved policy.
+
+### Current validation evidence
+
+- Focused P05 manager API tests: 9 passed.
+- Full backend regression suite: 159 passed.
+- Frontend TypeScript check: passed.
+- Frontend lint: passed.
+- Frontend production build: passed.
+- Alembic migration graph: one head, `4dda9388cd92`.
+- Application database revision: `4dda9388cd92`.
+- `git diff --check`: passed.
+- Deferral blocked-request test: HTTP 409, no deferral row, unchanged due time and row version, blocked audit event present.
+- Escalation blocked-creation test: HTTP 409, no alert persisted.
+- These results do not establish successful escalation execution, worker recovery, or complete P05-V01 acceptance.
 
 ### Disposition
-Pending reviewer confirmation. P05-V01 is not fully closed while worker-driven escalation retry and the outstanding customer policy decisions remain unresolved.
+
+P05 remains OPEN. The independent engineering review disposition remains:
+
+PARTIAL IMPLEMENTATION VERIFIED — BOUNDED P05 COMPLETION AND RETEST REQUIRED.
+
+No P05 closure or P06 progression is claimed. Product Lead approval is required before enabling or validating policy-dependent operational deferrals and escalations. The corrected implementation and evidence package must receive independent reviewer retest.
