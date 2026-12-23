@@ -106,11 +106,14 @@ No P05 closure, customer-policy approval, production activation of synthetic val
 
 - P05 bounded-completion branch base: `715495bdf147dfa466edb25e0cdb2aa4aaa275f0` (`Merge pull request #9 from parvathycr28/p05/reviewer-gap-closure`).
 - Current working branch: `p05/bounded-completion-final`.
-- Exact tested source commit: pending final commit.
+- Exact tested source commit: `639d067bc0cc0086a4f37ff6beb48bd2de33663c` (`Complete bounded P05 deferral and escalation validation`).
 - Predecessor P05 worker/evidence source: `75e83b989fc5fe6d3fc47760e559711e87b03682`.
 - Existing reviewer-gap archive: `repomix-p05-reviewer-gap-closure.xml`; SHA-256 `0604b5a8400ef1fbcc4d0bf99e93387aca46c8cb81c6862883cbbc21e9470420`. This archive predates the bounded-completion changes and is not the final archive.
-- Fresh final Repomix archive and SHA-256: pending final source commit and regeneration.
+- Fresh final Repomix archive: `repomix-p05-bounded-completion-final.xml` (159 files; 203,441 tokens; security scan passed with no suspicious files detected).
 - Existing queue migration: `383a28863dce` (`down_revision=4dda9388cd92`).
 - Backend regression after bounded-completion changes: 169 passed.
 - Reviewer: FDE Engineering Review.
-- Reviewer disposition/date: pending independent retest.
+- Reviewer disposition/date: pending independent retest; P05 remains OPEN.
+
+- Fresh final archive SHA-256: `fc60ce5e0f901c79428f81fcd567fe0a88f287d2ca386741a1a61535add8a4aa`.
+- Archive source snapshot: `639d067bc0cc0086a4f37ff6beb48bd2de33663c`.

@@ -168,8 +168,12 @@ These tests provide evidence for independent review. P05 remains open until the 
 
 - Focused P05 manager API and worker tests: 19 passed.
 - Full backend regression: 169 passed.
+- Exact bounded-completion source commit: `639d067bc0cc0086a4f37ff6beb48bd2de33663c`.
+- Fresh sanitized Repomix archive: `repomix-p05-bounded-completion-final.xml` (159 files; 203,441 tokens; security scan passed).
+- Archive SHA-256: `fc60ce5e0f901c79428f81fcd567fe0a88f287d2ca386741a1a61535add8a4aa`.
+- Archive was generated from the exact bounded-completion source commit above.
 - Python syntax checks for changed Python files: passed.
-- `git diff --check`: passed before the final documentation edits; rerun after edits.
+- `git diff --check`: PASS after final documentation edits.
 - Frontend TypeScript, lint, and production build were previously verified and no frontend source changed during this bounded completion.
 - Existing Alembic migration head and application/test database revision: `383a28863dce`, previously verified.
 - The default worker handler remains fail-closed.
