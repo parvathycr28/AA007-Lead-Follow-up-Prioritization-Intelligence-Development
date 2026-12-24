@@ -116,16 +116,40 @@ Security scan: no suspicious files detected.
 Checksum sidecar:
 `repomix-p06-team-reporting-final.xml.sha256`
 
-The checksum sidecar is generated from the final archive after this
-validation record is committed.
+The archive and checksum sidecar are committed together in the evidence
+handoff. Verify the committed pair using:
+`sha256sum -c repomix-p06-team-reporting-final.xml.sha256`.
 
-## 7. Reviewer disposition
+## 7. Reviewer disposition and evidence handoff
 
-Reviewer: Pending
-Disposition: Pending independent review
-Date: Pending
+Reviewer: FDE Engineering Review
+Review date: 2026-12-24
+Disposition: PASS WITH ACCEPTED LIMITATIONS — EVIDENCE HANDOFF RECONCILIATION REQUIRED
 
-No P06 closure or customer-policy approval is claimed by this record.
+The independent reviewer accepted the P06 engineering implementation and
+P06-V01 functional assessment. The reported automated test results are
+developer-executed evidence; independent execution of the test suite was not
+performed. No application-source changes are required for this evidence-only
+reconciliation.
+
+Accepted limitations recorded in docs/gap-analysis.md:
+- P06-G01 — Historical backlog and callback reconstruction is incomplete;
+  these are current-state snapshots.
+- P06-G02 — Response durations use wall-clock time, not working-calendar time.
+- P06-G03 — Ambiguous correction-linked evidence is excluded; full correction
+  reconciliation is deferred.
+- P06-G04 — At-risk thresholds, parts of the historical evidence basis, and
+  complete summary-field export remain unqualified or incomplete.
+
+Engineering implementation: ACCEPTED.
+Evidence handoff: pending commit and successful checksum verification of the
+final archive and matching SHA-256 sidecar.
+P06 closure: PASS WITH ACCEPTED LIMITATIONS, subject to evidence verification.
+P07: AUTHORIZED SUBJECT TO PUBLISHED PHASE REQUIREMENTS, ACCEPTED P06 BASELINE
+VERIFICATION, FRESH SANITIZED ENTRY REPOMIX, GAP ANALYSIS, AND NORMAL ENTRY GATES.
+
+Customer/product decisions listed in Section 5 remain open; synthetic fixture
+assumptions are not approved production policy.
 
 ## 3A. Focused automated test traceability
 

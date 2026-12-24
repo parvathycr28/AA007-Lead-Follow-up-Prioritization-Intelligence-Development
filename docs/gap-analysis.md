@@ -95,7 +95,8 @@ P04-V01 — Representative Workspace and Action History.
 - P04-G03: closed by mapping existing P04-V01 verification evidence.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
 - P05: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-23).
-- P06: AUTHORIZED — SUBJECT TO PUBLISHED ENTRY GATES and standard phase validation.
+- P06: PASS WITH ACCEPTED LIMITATIONS; engineering implementation accepted; evidence handoff reconciliation required before closure.
+- P07: AUTHORIZED SUBJECT TO PUBLISHED PHASE REQUIREMENTS, ACCEPTED P06 BASELINE VERIFICATION, FRESH SANITIZED ENTRY REPOMIX, GAP ANALYSIS, AND NORMAL ENTRY GATES.
 
 ## P05 — Manager Ownership and Escalations
 
@@ -214,3 +215,34 @@ The reviewer accepted this evidence in the final independent engineering review 
 - P06: AUTHORIZED, subject to published entry gates.
 
 Synthetic test values do not constitute approved customer policy and must not be activated in production.
+
+---
+
+## P06 — AX-08: Team Reporting and Evidence
+
+### P06-G01 — Historical reporting limitations: ACCEPTED
+- Backlog and callback counts are current-state snapshots; arbitrary historical cutoff reconstruction is incomplete.
+- Disposition: Accepted limitation. Historical reconstruction is deferred.
+
+### P06-G02 — Response-duration calculation: ACCEPTED
+- Response durations use wall-clock elapsed time, not working-calendar elapsed time.
+- Disposition: Accepted limitation. Business-calendar duration is deferred pending approved policy.
+
+### P06-G03 — Correction-event semantics: ACCEPTED
+- Ambiguous correction-linked response evidence is excluded from confirmed metrics; full correction reconciliation is deferred.
+- Disposition: Accepted limitation with deferred correction.
+
+### P06-G04 — Reporting completeness and evidence basis: ACCEPTED
+- At-risk thresholds are not approved; authoritative recorded-at evidence is incomplete for some historical reconstruction; export contains drill-down records rather than every summary metric.
+- Disposition: Accepted limitation. Threshold qualification and reporting/evidence expansion are deferred.
+
+### P06 customer and product qualification decisions
+Pilot/operator scope, qualifying response definition, working calendar, eligibility and suppression vocabulary, CRM mappings and precedence, customer access boundaries, recovery/load targets, and second-profile qualification remain open. Synthetic fixture assumptions are not approved production policy.
+
+### P06 reviewer disposition and handoff
+- Reviewer: FDE Engineering Review.
+- Review date: 2026-12-24.
+- Disposition: PASS WITH ACCEPTED LIMITATIONS — EVIDENCE HANDOFF RECONCILIATION REQUIRED.
+- Engineering implementation: accepted; no further P06 feature development requested.
+- Evidence handoff: pending final sanitized Repomix archive/checksum reconciliation.
+- P06 closure follows verification of the archive, checksum sidecar, and reconciled validation record. P07 is authorized subject to its published entry gates and accepted P06 baseline verification.
