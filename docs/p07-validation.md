@@ -83,4 +83,4 @@ Provider failures and rejected responses use deterministic fallback. Trace metad
 
 The results above are developer-executed local test results. They are not an independent reviewer execution or a commissioned production validation.
 
-The exact final implementation commit, fresh sanitized Repomix archive, and SHA-256 verification are to be recorded after the implementation and evidence changes are committed.
+The P07 implementation source commit is `483d0f6` (`Complete P07 optional explanation operating controls`). The final sanitized validation archive is `repomix-p07-validation.xml`; its SHA-256 is recorded in the matching `repomix-p07-validation.xml.sha256` sidecar.
