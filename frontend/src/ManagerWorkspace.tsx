@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import P06ReportPanel from './P06ReportPanel'
 
 type QueueItem = {
   obligation_id: string
@@ -171,6 +172,8 @@ function ManagerWorkspace() {
 
       {authenticated && (
         <>
+          <P06ReportPanel token={token} />
+
           <div className="manager-metrics">
             <div><span>Unassigned</span><strong>{unassigned.length}</strong></div>
             <div><span>Overdue</span><strong>{overdue.length}</strong></div>
