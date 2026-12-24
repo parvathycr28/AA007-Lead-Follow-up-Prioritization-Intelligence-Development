@@ -104,8 +104,20 @@ P06 entry archive:
 Entry archive SHA-256:
 `51cead488b3cdf09a22695960ccac0e2e78ea340479aca514717cf12e29f625f`
 
-The final tested source commit and final sanitized Repomix archive must be
-recorded after implementation and documentation are committed.
+Tested implementation commit:
+`4184950ecbd7f680b878238fbfabc6ad96d5ee7c`
+
+Final sanitized Repomix archive:
+`repomix-p06-team-reporting-final.xml`
+
+Initial archive result: 175 files, 191,202 tokens.
+Security scan: no suspicious files detected.
+
+Checksum sidecar:
+`repomix-p06-team-reporting-final.xml.sha256`
+
+The archive and checksum are regenerated after this documentation update
+so the final archive reflects the finalized validation record.
 
 ## 7. Reviewer disposition
 
