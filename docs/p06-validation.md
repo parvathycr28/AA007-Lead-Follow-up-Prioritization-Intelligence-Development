@@ -110,14 +110,14 @@ Tested implementation commit:
 Final sanitized Repomix archive:
 `repomix-p06-team-reporting-final.xml`
 
-Initial archive result: 175 files, 191,202 tokens.
+Final archive result: 176 files, 191,380 tokens.
 Security scan: no suspicious files detected.
 
 Checksum sidecar:
 `repomix-p06-team-reporting-final.xml.sha256`
 
-The archive and checksum are regenerated after this documentation update
-so the final archive reflects the finalized validation record.
+The checksum sidecar is generated from the final archive after this
+validation record is committed.
 
 ## 7. Reviewer disposition
 
