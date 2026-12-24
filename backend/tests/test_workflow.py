@@ -68,6 +68,7 @@ def test_seed_scenario_workflow(
     context = WorkflowService.execute(
         scenario["lead"],
         scenario["engagement_events"],
+        enable_gemini_explanation=True,
     )
 
     assert context.final_recommendation["action"] == expected_action
@@ -89,6 +90,7 @@ def test_seed_scenario_workflow(
     assert gemini_audit_entry["provider"] == "gemini"
     assert gemini_audit_entry["model"] == LLMConfig.MODEL
     assert gemini_audit_entry["reason"] == "test_fallback"
+    assert gemini_audit_entry["latency_ms"] == "0"
     assert any(
         item["node"] == "intake_router"
         and item.get("route") == "recency"
@@ -202,7 +204,10 @@ def test_missing_contact_returns_request_data():
         contact_available=False,
     )
 
-    context = WorkflowService.execute(lead)
+    context = WorkflowService.execute(
+        lead,
+        enable_gemini_explanation=True,
+    )
 
     assert context.final_recommendation["action"] == "REQUEST_DATA"
     assert context.explanation is not None
@@ -269,7 +274,11 @@ def test_high_priority_score_uses_high_priority_route():
         )
     ]
 
-    context = WorkflowService.execute(lead, events)
+    context = WorkflowService.execute(
+        lead,
+        events,
+        enable_gemini_explanation=True,
+    )
 
     assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
     assert context.final_recommendation["priority_score"] == 100
@@ -417,6 +426,46 @@ def test_follow_up_due_boundary_uses_workflow_started_at(
     result = FitSLAAgent.run(context)
 
     assert ("FOLLOW_UP_OVERDUE" in result.sla_flags) is expected_flag
+
+
+def test_workflow_defaults_to_gemini_disabled(monkeypatch):
+    def fail_if_called(context):
+        raise AssertionError(
+            "Gemini must not be called when explanation is disabled by default."
+        )
+
+    monkeypatch.setattr(
+        GeminiExplainer,
+        "enhance",
+        staticmethod(fail_if_called),
+    )
+    monkeypatch.setattr(LLMConfig, "EXPLANATION_ENABLED", False)
+    monkeypatch.setattr(LLMConfig, "PROVIDER", "gemini")
+    monkeypatch.setattr(LLMConfig, "API_KEY", "test-key")
+
+    scenario = get_seed_scenarios()["hot"]
+
+    context = WorkflowService.execute(
+        scenario["lead"],
+        scenario["engagement_events"],
+        record_demo_audit=False,
+    )
+
+    assert context.workflow_status == "completed"
+    assert context.final_recommendation["action"] == "FOLLOW_UP_NOW"
+    assert context.explanation is not None
+
+    gemini_trace = [
+        item
+        for item in context.execution_trace
+        if item["node"] == "gemini_explanation"
+    ]
+
+    assert len(gemini_trace) == 1
+    assert gemini_trace[0]["status"] == "skipped"
+    assert gemini_trace[0]["reason"] == "disabled_by_configuration"
+
+
 def test_deterministic_workflow_skips_gemini(monkeypatch):
     from app.data.seed_leads import get_seed_scenarios
 
@@ -454,6 +503,6 @@ def test_deterministic_workflow_skips_gemini(monkeypatch):
     assert gemini_trace[0]["status"] == "skipped"
     assert (
         gemini_trace[0]["reason"]
-        == "disabled_for_deterministic_evaluation"
+        == "disabled_by_configuration"
     )
     assert context.audit_reference is None

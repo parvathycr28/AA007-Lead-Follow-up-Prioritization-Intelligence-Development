@@ -1,5 +1,6 @@
 
 import json
+import time
 
 from google import genai
 from google.genai import types
@@ -14,6 +15,14 @@ class GeminiExplainer:
 
     @staticmethod
     def enhance(context: WorkflowContext) -> dict:
+        started_at = time.perf_counter()
+
+        def finish(result: dict) -> dict:
+            result["latency_ms"] = str(
+                round((time.perf_counter() - started_at) * 1000)
+            )
+            return result
+
         explanation = context.explanation or {}
         recommendation = context.final_recommendation or {}
 
@@ -29,7 +38,7 @@ class GeminiExplainer:
 
         if not LLMConfig.is_configured():
             fallback_result["reason"] = "not_configured"
-            return fallback_result
+            return finish(fallback_result)
 
         action = recommendation.get("action", "NOT_AVAILABLE")
         score = recommendation.get("priority_score", 0)
@@ -44,7 +53,6 @@ class GeminiExplainer:
             "triggered_rules": explanation.get(
                 "triggered_rules", []
             ),
-            "reasons": explanation.get("reasons", []),
             "executed_agents": explanation.get(
                 "executed_agents", []
             ),
@@ -91,23 +99,30 @@ Structured evidence:
                 ),
             )
 
-            summary = (response.text or "").strip()
+            raw_summary = response.text
 
-            if not GeminiExplainer._is_valid_summary(
+            if not isinstance(raw_summary, str):
+                fallback_result["reason"] = "malformed_response"
+                return finish(fallback_result)
+
+            summary = raw_summary.strip()
+
+            rejection_reason = GeminiExplainer._response_rejection_reason(
                 summary,
                 action,
                 score,
-            ):
-                fallback_result["reason"] = "invalid_response"
-                return fallback_result
+            )
+            if rejection_reason:
+                fallback_result["reason"] = rejection_reason
+                return finish(fallback_result)
 
-            return {
+            return finish({
                 "summary": summary,
                 "status": "completed",
                 "provider": "gemini",
                 "model": LLMConfig.MODEL,
                 "reason": "none",
-            }
+            })
 
         except Exception as exc:
             fallback_result["reason"] = (
@@ -115,7 +130,31 @@ Structured evidence:
                 if "timeout" in type(exc).__name__.lower()
                 else "provider_error"
             )
-            return fallback_result
+            return finish(fallback_result)
+
+    @staticmethod
+    def _response_rejection_reason(
+        summary: str,
+        action: str,
+        score,
+    ) -> str | None:
+        if not summary or len(summary) > GeminiExplainer.MAX_SUMMARY_LENGTH:
+            return "malformed_response"
+
+        if "\n" in summary or "\r" in summary:
+            return "malformed_response"
+
+        if summary.startswith(("```", "{", "[")):
+            return "malformed_response"
+
+        normalized_summary = summary.casefold()
+        if (
+            action.casefold() not in normalized_summary
+            or str(score).casefold() not in normalized_summary
+        ):
+            return "unsupported_output"
+
+        return None
 
     @staticmethod
     def _is_valid_summary(
@@ -123,23 +162,6 @@ Structured evidence:
         action: str,
         score,
     ) -> bool:
-        if not summary:
-            return False
-
-        if len(summary) > GeminiExplainer.MAX_SUMMARY_LENGTH:
-            return False
-
-        if "\n" in summary or "\r" in summary:
-            return False
-
-        required_values = [
-            action,
-            str(score),
-        ]
-
-        normalized_summary = summary.casefold()
-
-        return all(
-            value.casefold() in normalized_summary
-            for value in required_values
-        )
+        return GeminiExplainer._response_rejection_reason(
+            summary, action, score
+        ) is None

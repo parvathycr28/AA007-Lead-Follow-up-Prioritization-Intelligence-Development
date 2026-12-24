@@ -815,3 +815,234 @@ def test_review_queue_returns_only_rows_in_users_team(
     assert result["rows"][0]["row_id"] == row_id
     assert result["rows"][0]["batch_id"] == batch_id
     assert result["rows"][0]["status"] == "needs_review"
+
+
+def test_worker_gemini_wording_does_not_change_persisted_decision(
+    p02_client,
+    p01_db_session,
+    monkeypatch,
+):
+    from app.db.models import AuditEvent, Obligation, WorkflowJob, WorkflowRun
+    from app.services.gemini_explainer import GeminiExplainer
+    from app.services.llm_config import LLMConfig
+    from app.worker import process_one_job
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    received_at = "2026-11-20T17:50:00+05:30"
+
+    def submit_lead(lead_id, external_id, idempotency_key):
+        response = p02_client.post(
+            "/api/v1/intake-batches",
+            headers=headers,
+            json={
+                "intake_type": "manual",
+                "idempotency_key": idempotency_key,
+                "source": "manual",
+                "rows": [
+                    {
+                        "source": "manual",
+                        "external_record_id": external_id,
+                        "source_revision": "revision-1",
+                        "values": {
+                            "lead_id": lead_id,
+                            "contact_name": "Test Contact",
+                            "contact_email": "test@example.com",
+                            "source": "manual",
+                            "stage": "Warm",
+                            "declared_need": "Product demonstration",
+                            "contact_available": True,
+                            "synthetic_outreach_status": "eligible",
+                            "pending_follow_up": False,
+                            "engagement_events": [],
+                            "received_at": received_at,
+                        },
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 201, response.text
+
+        batch_id = response.json()["batch_id"]
+        processed = p02_client.post(
+            f"/api/v1/intake-batches/{batch_id}/process",
+            headers=headers,
+        )
+        assert processed.status_code == 200, processed.text
+        assert processed.json()["status"] == "completed"
+
+    # First durable run: provider disabled.
+    monkeypatch.setattr(LLMConfig, "EXPLANATION_ENABLED", False)
+    monkeypatch.setattr(LLMConfig, "PROVIDER", "gemini")
+    monkeypatch.setattr(LLMConfig, "API_KEY", "test-key")
+    monkeypatch.setattr(LLMConfig, "MODEL", "test-model")
+
+    def unexpected_provider_call(_context):
+        raise AssertionError("Provider must not run while disabled.")
+
+    monkeypatch.setattr(
+        GeminiExplainer,
+        "enhance",
+        unexpected_provider_call,
+    )
+
+    submit_lead(
+        "P07-WORKER-OFF",
+        "p07-worker-off",
+        "p07-worker-off-batch",
+    )
+    assert process_one_job(p01_db_session, "p07-worker-off") is True
+
+    # Second durable run: provider enabled, but fully mocked.
+    monkeypatch.setattr(LLMConfig, "EXPLANATION_ENABLED", True)
+
+    def mocked_success(context):
+        recommendation = context.final_recommendation
+        return {
+            "summary": (
+                f"{recommendation['action']} priority score "
+                f"{recommendation['priority_score']}/100. "
+                "Mocked provider wording."
+            ),
+            "status": "success",
+            "provider": "gemini",
+            "model": "test-model",
+            "reason": "mock_success",
+            "latency_ms": "1",
+        }
+
+    monkeypatch.setattr(GeminiExplainer, "enhance", mocked_success)
+
+    submit_lead(
+        "P07-WORKER-ON",
+        "p07-worker-on",
+        "p07-worker-on-batch",
+    )
+    assert process_one_job(p01_db_session, "p07-worker-on") is True
+
+    runs = p01_db_session.scalars(
+        select(WorkflowRun).order_by(WorkflowRun.created_at)
+    ).all()
+    assert len(runs) == 2
+
+    off_run, on_run = runs
+
+    # Persisted authority must remain equivalent.
+    assert off_run.recommendation == on_run.recommendation
+    assert off_run.score == on_run.score
+    assert off_run.eligible is True
+    assert on_run.eligible is True
+    assert off_run.reason_codes == on_run.reason_codes
+    assert (
+        off_run.decision_snapshot["recommendation"]
+        == on_run.decision_snapshot["recommendation"]
+    )
+    assert (
+        off_run.decision_snapshot["eligibility"]
+        == on_run.decision_snapshot["eligibility"]
+    )
+    off_clock = off_run.decision_snapshot["initial_response_clock"]
+    on_clock = on_run.decision_snapshot["initial_response_clock"]
+    assert {
+        key: value for key, value in off_clock.items()
+        if key != "obligation_id"
+    } == {
+        key: value for key, value in on_clock.items()
+        if key != "obligation_id"
+    }
+    assert (
+        off_run.decision_snapshot["agent_sequence"]
+        == on_run.decision_snapshot["agent_sequence"]
+    )
+    off_outputs = off_run.decision_snapshot["agent_outputs"]
+    on_outputs = on_run.decision_snapshot["agent_outputs"]
+
+    # The two independently created leads have different identities.
+    # All other agent evidence must remain identical.
+    off_intake = off_outputs["lead_intake"]["validated_lead"]
+    on_intake = on_outputs["lead_intake"]["validated_lead"]
+
+    assert {
+        key: value for key, value in off_outputs.items()
+        if key != "lead_intake"
+    } == {
+        key: value for key, value in on_outputs.items()
+        if key != "lead_intake"
+    }
+
+    assert {
+        key: value for key, value in off_intake.items()
+        if key != "lead_id"
+    } == {
+        key: value for key, value in on_intake.items()
+        if key != "lead_id"
+    }
+
+    assert off_outputs["lead_intake"]["status"] == (
+        on_outputs["lead_intake"]["status"]
+    )
+    assert off_outputs["lead_intake"]["errors"] == (
+        on_outputs["lead_intake"]["errors"]
+    )
+
+    # Only explanation wording and provider execution metadata may differ.
+    assert (
+        off_run.decision_snapshot["explanation"]["summary"]
+        != on_run.decision_snapshot["explanation"]["summary"]
+    )
+    off_trace = next(
+        item for item in off_run.decision_snapshot["execution_trace"]
+        if item["node"] == "gemini_explanation"
+    )
+    on_trace = next(
+        item for item in on_run.decision_snapshot["execution_trace"]
+        if item["node"] == "gemini_explanation"
+    )
+    assert off_trace["status"] == "skipped"
+    assert off_trace["reason"] == "disabled_by_configuration"
+    assert on_trace["status"] == "success"
+    assert on_trace["provider"] == "gemini"
+
+    # The Friday-to-Monday response deadline must remain unchanged.
+    obligations = p01_db_session.scalars(
+        select(Obligation)
+        .where(Obligation.kind == "initial")
+        .order_by(Obligation.created_at)
+    ).all()
+    assert len(obligations) == 2
+    expected_due = datetime.fromisoformat(
+        "2026-11-23T09:20:00+05:30"
+    )
+    assert obligations[0].due_at == expected_due
+    assert obligations[1].due_at == expected_due
+
+    jobs = p01_db_session.scalars(
+        select(WorkflowJob).order_by(WorkflowJob.created_at)
+    ).all()
+    assert len(jobs) == 2
+    assert all(job.status == "completed" for job in jobs)
+
+    audits = p01_db_session.scalars(
+        select(AuditEvent)
+        .where(AuditEvent.action == "workflow.evaluated")
+        .order_by(AuditEvent.occurred_at)
+    ).all()
+    assert len(audits) == 2
+    assert audits[0].after_snapshot["recommendation"] == (
+        audits[1].after_snapshot["recommendation"]
+    )
+    assert audits[0].after_snapshot["score"] == (
+        audits[1].after_snapshot["score"]
+    )
+    off_audit_clock = audits[0].evidence["initial_response_clock"]
+    on_audit_clock = audits[1].evidence["initial_response_clock"]
+    assert {
+        key: value for key, value in off_audit_clock.items()
+        if key != "obligation_id"
+    } == {
+        key: value for key, value in on_audit_clock.items()
+        if key != "obligation_id"
+    }

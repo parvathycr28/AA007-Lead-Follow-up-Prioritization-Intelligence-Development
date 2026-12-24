@@ -317,7 +317,6 @@ def persist_job_result(
         lead_record=lead_record,
         engagement_events=engagement_events,
         record_demo_audit=False,
-        enable_gemini_explanation=False,
     )
 
     if context.workflow_status != "completed":
