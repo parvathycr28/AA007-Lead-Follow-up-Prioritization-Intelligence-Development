@@ -250,13 +250,14 @@ def build_explanation_node(state: WorkflowState) -> dict:
 def gemini_explanation_node(state: WorkflowState) -> dict:
     context = state["context"]
 
-    if not state.get("enable_gemini_explanation", True):
+    if not state.get("enable_gemini_explanation", False):
         context.execution_trace.append({
             "node": "gemini_explanation",
             "status": "skipped",
-            "provider": None,
-            "model": None,
-            "reason": "disabled_for_deterministic_evaluation",
+            "provider": "none",
+            "model": "none",
+            "reason": "disabled_by_configuration",
+            "latency_ms": "0",
         })
 
         return {"context": context}
@@ -271,6 +272,7 @@ def gemini_explanation_node(state: WorkflowState) -> dict:
         "provider": result["provider"],
         "model": result["model"],
         "reason": result["reason"],
+        "latency_ms": str(result.get("latency_ms", "0")),
     })
 
     return {"context": context}

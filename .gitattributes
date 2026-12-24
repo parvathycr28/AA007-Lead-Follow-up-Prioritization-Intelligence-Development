@@ -16,3 +16,7 @@ repomix-p06-team-reporting-final.xml.sha256 -text
 # Preserve P07 accepted P06 entry archive bytes exactly.
 repomix-p07-entry-p06-accepted.xml -text
 repomix-p07-entry-p06-accepted.xml.sha256 -text
+
+# Preserve P07 validation archive bytes exactly.
+repomix-p07-validation.xml -text
+repomix-p07-validation.xml.sha256 -text

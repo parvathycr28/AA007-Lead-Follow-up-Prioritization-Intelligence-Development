@@ -309,16 +309,15 @@ This deterministic explanation remains the authoritative fallback.
 
 The optional `GeminiExplainer` service enhances the readability of the deterministic explanation after the business decision has been completed.
 
-The structured evidence supplied to Gemini includes:
+The structured evidence supplied to Gemini is limited to an explicit allowlist:
 
 - Recommendation action.
 - Priority score.
 - Score breakdown.
 - Triggered business rules.
-- Supporting reasons.
-- Executed agents.
+- Executed-agent information.
 
-The lead identifier is excluded from the external explanation request.
+Free-text supporting reasons and the lead identifier are excluded from the external explanation request.
 
 ### 7.3 Validation and Safeguards
 
@@ -333,6 +332,8 @@ The implementation requires:
 - Preservation of the exact priority score.
 
 The prompt restricts the model to rewriting supplied evidence. It prohibits invented facts, unsupported predictions, promises, and changes to the deterministic decision.
+
+Response validation is structural: it checks the response format, length, and presence of the exact action and priority score. It does not independently establish semantic entailment for every generated statement. This remains a limitation of the current implementation.
 
 The following conditions trigger deterministic fallback:
 
@@ -349,6 +350,7 @@ The service reads configuration from environment variables:
 
 | Variable | Purpose |
 |---|---|
+| `LLM_EXPLANATION_ENABLED` | Explicit opt-in switch for explanation enhancement; defaults to `false`. |
 | `LLM_PROVIDER` | Selects the configured provider. |
 | `GEMINI_API_KEY` | Authenticates requests to Google Gemini. |
 | `GEMINI_MODEL` | Specifies the Gemini model. |
