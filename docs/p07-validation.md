@@ -92,4 +92,4 @@ Provider failures and rejected responses use deterministic fallback. Trace metad
 
 The results above are developer-executed local test results. The bounded matrix and full backend suite were rerun on 2026-12-28; the 194-test suite includes the matrix test. They are not an independent reviewer execution or a commissioned production validation.
 
-The P07 implementation source commit is `483d0f6` (`Complete P07 optional explanation operating controls`). The final sanitized validation archive is `repomix-p07-validation.xml`; its SHA-256 is recorded in the matching `repomix-p07-validation.xml.sha256` sidecar.
+The P07 implementation source commit is `483d0f6` (`Complete P07 optional explanation operating controls`). The bounded P07-V01 validation test and reconciled documentation were committed at `e24de62`. The final sanitized handoff archive is `repomix-p07-bounded-validation.xml`; its SHA-256 is recorded in the matching `repomix-p07-bounded-validation.xml.sha256` sidecar.

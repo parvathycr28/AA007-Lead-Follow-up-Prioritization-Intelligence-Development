@@ -20,3 +20,7 @@ repomix-p07-entry-p06-accepted.xml.sha256 -text
 # Preserve P07 validation archive bytes exactly.
 repomix-p07-validation.xml -text
 repomix-p07-validation.xml.sha256 -text
+
+# Preserve P07 bounded-validation evidence archive bytes exactly.
+repomix-p07-bounded-validation.xml -text
+repomix-p07-bounded-validation.xml.sha256 -text
