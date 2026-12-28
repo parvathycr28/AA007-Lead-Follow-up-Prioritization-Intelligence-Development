@@ -242,7 +242,64 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 ### P06 reviewer disposition and handoff
 - Reviewer: FDE Engineering Review.
 - Review date: 2026-12-24.
-- Disposition: PASS WITH ACCEPTED LIMITATIONS — EVIDENCE HANDOFF RECONCILIATION REQUIRED.
+- Initial disposition: PASS WITH ACCEPTED LIMITATIONS — EVIDENCE HANDOFF RECONCILIATION REQUIRED.
 - Engineering implementation: accepted; no further P06 feature development requested.
-- Evidence handoff: pending final sanitized Repomix archive/checksum reconciliation.
-- P06 closure follows verification of the archive, checksum sidecar, and reconciled validation record. P07 is authorized subject to its published entry gates and accepted P06 baseline verification.
+- Reconciliation: P06 evidence handoff was merged through PR #12; merge commit `c5fa202c8a0a0d92edb49e86bc8371cfed18c77a` is the accepted P06 baseline used for P07 entry. The final sanitized archive and checksum sidecar were verified in that handoff.
+- Final phase status: **PASS WITH ACCEPTED LIMITATIONS — CLOSED** after evidence handoff reconciliation. P06-G01–G04 and customer/product qualification decisions above remain accepted limitations; closure does not resolve them.
+- P07 was authorized from the accepted P06 baseline, subject to its published entry gates.
+
+---
+
+## P07 — AX-09: Optional Explanation Operating Controls
+
+### P07 reviewer disposition
+- Reviewer: FDE Engineering Review / @me2unni.
+- Review date: 2026-12-25.
+- Implementation source: `483d0f6651fd3088947af1e9d4ddc046e62d0c28`.
+- Initial evidence commit: `c33a81e`.
+- Merge commit: `d5dfc6e` (PR #13).
+- Disposition: **PASS WITH ACCEPTED LIMITATIONS**.
+- Formal phase closure: pending bounded validation and evidence reconciliation. Engineering has since executed the A–D by five-provider-mode matrix; final handoff archive/checksum and reviewer confirmation remain outstanding.
+
+### P07-G01 — Generated explanation semantic entailment: ACCEPTED LIMITATION — DEFERRED CORRECTION
+- **Finding:** Current response checks are structural (including action/score substring presence); they do not prove every generated statement is supported by evidence or free of contradiction or unsupported claims.
+- **Impact:** Deterministic recommendation, score, eligibility, reason codes, and clocks remain authoritative, but misleading optional wording could influence a representative's interpretation.
+- **Disposition:** ACCEPTED LIMITATION — DEFERRED CORRECTION, as recorded by FDE Engineering Review on 2026-12-25.
+- **Owner:** Engineering.
+- **Target:** Applicable AI-provider qualification and final product hardening. No general-purpose semantic-validation framework or new AI architecture is required for this bounded reconciliation.
+- **Release restriction:** Keep live provider enhancement disabled for customer production use until appropriate safeguards are implemented and verified. The deterministic workflow remains usable with explanation enhancement disabled.
+
+### P07-G02 — P07-V01 complete A–D/provider-mode evidence: ENGINEERING VALIDATION COMPLETE; REVIEWER CONFIRMATION PENDING
+- **Finding:** Initial evidence did not demonstrate all four scenarios across all five provider modes or compare actionable queue membership/order.
+- **Required comparison:** Recommendation, priority score, eligibility, reason codes, response-clock/deadline evidence, actionable queue membership/order, deterministic fallback, and provider evidence allowlist; only approved explanation wording and provider execution metadata may differ.
+- **Reconciliation:** `test_p07_v01_durable_scenario_provider_matrix` exercises scenarios A–D under provider off, valid mock, timeout, malformed output, and unsupported output (20 combinations) through durable worker processing. It checks job completion, decision invariants, evidence allowlisting, and eligible A/B queue membership/order while excluding C/D from the actionable queue.
+- **Developer result:** Targeted test 1 passed in 4.81s on 2026-12-28; full backend suite 194 passed in 66.35s on 2026-12-28.
+- **Disposition:** Engineering bounded validation completed. Retain the test and results in the final handoff; independent reviewer confirmation remains pending.
+- **Owner:** Engineering.
+
+### P07-G03 — Live provider qualification and customer/environment decisions: ACCEPTED LIMITATION
+- No live Gemini request or live-provider integration qualification was performed or required for P07 closure.
+- The default `LLM_EXPLANATION_ENABLED=false` remains in force. Provider enablement requires explicit customer/environment approval and qualification.
+- Open decisions include approved provider/model, data-processing and privacy approval, operational timeout/availability expectations, live-provider qualification, and acceptance of generated explanation correctness. No customer policy, provider approval, or enablement decision is inferred here.
+- **Owner:** Product Lead/customer for approval decisions; Engineering for provider/environment qualification.
+- **Disposition:** ACCEPTED LIMITATION; no live provider activation is authorized by P07 validation.
+
+### P07-G04 — Explanation latency measurement scope: ACCEPTED LIMITATION
+- Recorded latency covers client initialization, provider execution, and response validation; it is not a provider-only measurement.
+- **Disposition:** ACCEPTED LIMITATION. Retain the existing measurement and describe its scope accurately; no additional instrumentation is required for this bounded reconciliation.
+- **Owner:** Engineering.
+- **Target:** Operational observability qualification if required by a future approved deployment.
+
+### P07-G05 — Cumulative gap register and evidence handoff: RECONCILIATION IN PROGRESS
+- **Finding:** The cumulative register needed to reflect the reconciled P06 closure and preserve P07 findings, owners, dispositions, targets, and release restrictions.
+- **Reconciliation:** P06 is now recorded as closed after PR #12 evidence handoff while P06-G01–G04 and prior customer/product decisions remain retained. P07-G01–G04 are recorded above; P07-G02 has completed developer-executed bounded matrix validation.
+- **Remaining handoff:** Commit the reconciled validation and gap documents, generate a fresh sanitized Repomix archive from the exact final tested revision, verify its checksum, and submit the exact revision/results/archive for reviewer confirmation.
+- **Owner:** Engineering.
+- **Disposition:** DOCUMENTATION/EVIDENCE RECONCILIATION IN PROGRESS; do not mark P07 formally closed until reviewer confirmation.
+
+### P07 customer/environment and release boundaries
+- Customer approval of an external AI provider and model remains outstanding.
+- Data-processing/privacy approval and operational timeout/availability expectations remain outstanding.
+- Live provider behavior and generated explanation correctness remain unqualified.
+- Keep provider enhancement disabled for customer production use pending P07-G01 safeguards and applicable provider/customer qualification.
+- P05-G05 deferral eligibility/policy restrictions, P05 escalation-recipient schema qualification, P06-G01–G04, P04-G01, and P02-F01 retain their prior dispositions; this P07 reconciliation does not close, reopen, or supersede them.

@@ -34,6 +34,14 @@ The test verifies:
 - Both workflow jobs complete.
 - Persisted audit recommendation, score, and normalized response-clock evidence remain equivalent.
 
+## P07-V01 durable scenario/provider matrix reconciliation
+
+The bounded test `test_p07_v01_durable_scenario_provider_matrix` executes the four existing synthetic scenarios (A–D) through durable worker processing in five provider modes: provider off, valid mock, timeout, malformed output, and unsupported output. This exercises 20 scenario/mode combinations without a live provider request or additional application features.
+
+The test verifies durable job completion, persisted workflow status and explanation trace, provider evidence allowlisting, and deterministic decision fields. Across modes it compares recommendation, priority score, eligibility, reason codes, initial response-clock evidence (normalizing generated obligation identifiers), agent sequence, and actionable queue membership/order. Eligible A/B records appear with their expected 23 November 2026 deadlines (09:20 and 09:30 Asia/Kolkata); contact-unavailable C and suppressed D are excluded from the actionable queue. Provider wording and execution metadata are the permitted differences.
+
+Targeted developer result: `python -m pytest backend/tests/test_p02_intake.py::test_p07_v01_durable_scenario_provider_matrix -q -s` — **1 passed in 4.81s**. This is one test function exercising 20 combinations, not 20 separately collected pytest cases.
+
 ## Automated test results
 
 Results observed during P07 implementation:
@@ -41,8 +49,9 @@ Results observed during P07 implementation:
 | Check | Result |
 |---|---|
 | Gemini explainer tests | 17 passed |
-| Durable worker integration test | 1 passed |
-| Full backend regression suite | 193 passed |
+| Existing durable worker integration test | 1 passed |
+| Durable A–D × five-mode matrix test | 1 passed (20 combinations) |
+| Full backend regression suite, after matrix addition | 194 passed in 66.35s (2026-12-28) |
 | Frontend TypeScript check | Passed |
 | Frontend lint | Passed |
 | Frontend production build | Passed |
@@ -81,6 +90,6 @@ Provider failures and rejected responses use deterministic fallback. Trace metad
 
 ## Evidence status
 
-The results above are developer-executed local test results. They are not an independent reviewer execution or a commissioned production validation.
+The results above are developer-executed local test results. The bounded matrix and full backend suite were rerun on 2026-12-28; the 194-test suite includes the matrix test. They are not an independent reviewer execution or a commissioned production validation.
 
 The P07 implementation source commit is `483d0f6` (`Complete P07 optional explanation operating controls`). The final sanitized validation archive is `repomix-p07-validation.xml`; its SHA-256 is recorded in the matching `repomix-p07-validation.xml.sha256` sidecar.
