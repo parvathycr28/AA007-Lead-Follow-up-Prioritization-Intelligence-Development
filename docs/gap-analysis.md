@@ -95,8 +95,8 @@ P04-V01 — Representative Workspace and Action History.
 - P04-G03: closed by mapping existing P04-V01 verification evidence.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
 - P05: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-23).
-- P06: PASS WITH ACCEPTED LIMITATIONS; engineering implementation accepted; evidence handoff reconciliation required before closure.
-- P07: AUTHORIZED SUBJECT TO PUBLISHED PHASE REQUIREMENTS, ACCEPTED P06 BASELINE VERIFICATION, FRESH SANITIZED ENTRY REPOMIX, GAP ANALYSIS, AND NORMAL ENTRY GATES.
+- P06: PASS WITH ACCEPTED LIMITATIONS — CLOSED after PR #12 evidence handoff; P06-G01–G04 remain recorded as accepted limitations.
+- P07: PASS WITH ACCEPTED LIMITATIONS at implementation review; bounded validation and final evidence archive committed locally; formal phase closure pending reviewer confirmation.
 
 ## P05 — Manager Ownership and Escalations
 
@@ -259,7 +259,7 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 - Initial evidence commit: `c33a81e`.
 - Merge commit: `d5dfc6e` (PR #13).
 - Disposition: **PASS WITH ACCEPTED LIMITATIONS**.
-- Formal phase closure: pending bounded validation and evidence reconciliation. Engineering has since executed the A–D by five-provider-mode matrix; final handoff archive/checksum and reviewer confirmation remain outstanding.
+- Formal phase closure: bounded validation and evidence reconciliation have been committed locally. The final handoff archive checksum verifies; push and reviewer confirmation remain outstanding.
 
 ### P07-G01 — Generated explanation semantic entailment: ACCEPTED LIMITATION — DEFERRED CORRECTION
 - **Finding:** Current response checks are structural (including action/score substring presence); they do not prove every generated statement is supported by evidence or free of contradiction or unsupported claims.
@@ -290,12 +290,12 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 - **Owner:** Engineering.
 - **Target:** Operational observability qualification if required by a future approved deployment.
 
-### P07-G05 — Cumulative gap register and evidence handoff: RECONCILIATION IN PROGRESS
+### P07-G05 — Cumulative gap register and evidence handoff: LOCAL RECONCILIATION COMMITTED; REVIEWER HANDOFF PENDING
 - **Finding:** The cumulative register needed to reflect the reconciled P06 closure and preserve P07 findings, owners, dispositions, targets, and release restrictions.
 - **Reconciliation:** P06 is now recorded as closed after PR #12 evidence handoff while P06-G01–G04 and prior customer/product decisions remain retained. P07-G01–G04 are recorded above; P07-G02 has completed developer-executed bounded matrix validation.
-- **Remaining handoff:** Commit the reconciled validation and gap documents, generate a fresh sanitized Repomix archive from the exact final tested revision, verify its checksum, and submit the exact revision/results/archive for reviewer confirmation.
+- **Remaining handoff:** Push the reconciliation branch and submit its exact revision, bounded-validation results, sanitized Repomix archive, and verified SHA-256 sidecar for reviewer confirmation.
 - **Owner:** Engineering.
-- **Disposition:** DOCUMENTATION/EVIDENCE RECONCILIATION IN PROGRESS; do not mark P07 formally closed until reviewer confirmation.
+- **Disposition:** LOCAL DOCUMENTATION AND EVIDENCE RECONCILIATION COMMITTED; PUSH AND REVIEWER CONFIRMATION PENDING. Do not mark P07 formally closed until reviewer confirmation.
 
 ### P07 customer/environment and release boundaries
 - Customer approval of an external AI provider and model remains outstanding.
