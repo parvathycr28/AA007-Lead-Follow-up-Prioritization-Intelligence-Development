@@ -1046,3 +1046,344 @@ def test_worker_gemini_wording_does_not_change_persisted_decision(
         key: value for key, value in on_audit_clock.items()
         if key != "obligation_id"
     }
+
+
+def test_p07_v01_durable_scenario_provider_matrix(
+    p02_client,
+    p01_db_session,
+    monkeypatch,
+):
+    import json
+    from types import SimpleNamespace
+
+    from app.db.models import (
+        AuditEvent,
+        Obligation,
+        ScopedLead,
+        WorkflowJob,
+        WorkflowRun,
+    )
+    from app.services.gemini_explainer import GeminiExplainer
+    from app.services.llm_config import LLMConfig
+    from app.worker import process_one_job
+
+    organization, team = create_org_team(p01_db_session)
+    token = create_user(p01_db_session, organization, team)
+    p01_db_session.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    scenarios = [
+        {
+            "key": "A",
+            "received_at": "2026-11-20T17:50:00+05:30",
+            "contact_available": True,
+            "outreach": "eligible",
+        },
+        {
+            "key": "B",
+            "received_at": "2026-11-23T09:00:00+05:30",
+            "contact_available": True,
+            "outreach": "eligible",
+        },
+        {
+            "key": "C",
+            "received_at": "2026-11-23T09:05:00+05:30",
+            "contact_available": False,
+            "outreach": "eligible",
+        },
+        {
+            "key": "D",
+            "received_at": "2026-11-23T09:06:00+05:30",
+            "contact_available": True,
+            "outreach": "suppressed",
+        },
+    ]
+
+    modes = {
+        "off": ("skipped", "disabled_by_configuration"),
+        "valid_mock": ("completed", "none"),
+        "timeout": ("fallback", "timeout"),
+        "malformed": ("fallback", "malformed_response"),
+        "unsupported": ("fallback", "unsupported_output"),
+    }
+
+    results = {}
+
+    monkeypatch.setattr(LLMConfig, "PROVIDER", "gemini")
+    monkeypatch.setattr(LLMConfig, "API_KEY", "test-key")
+    monkeypatch.setattr(LLMConfig, "MODEL", "test-model")
+
+    for mode, (expected_status, expected_reason) in modes.items():
+        monkeypatch.setattr(
+            LLMConfig,
+            "EXPLANATION_ENABLED",
+            mode != "off",
+        )
+
+        prompts = []
+
+        class MockModels:
+            @staticmethod
+            def generate_content(**kwargs):
+                prompt = kwargs["contents"]
+                prompts.append(prompt)
+
+                evidence_text = prompt.split(
+                    "Structured evidence:\n", 1
+                )[1]
+                evidence = json.loads(evidence_text)
+
+                if mode == "timeout":
+                    raise TimeoutError("simulated provider timeout")
+
+                if mode == "malformed":
+                    return SimpleNamespace(text="")
+
+                if mode == "unsupported":
+                    return SimpleNamespace(
+                        text="This lead may be worth reviewing."
+                    )
+
+                action = evidence["recommendation"]
+                score = evidence["priority_score"]
+                return SimpleNamespace(
+                    text=(
+                        f"{action} is the recommendation with "
+                        f"priority score {score}/100."
+                    )
+                )
+
+        class MockClient:
+            def __init__(self, **kwargs):
+                self.models = MockModels()
+
+        if mode == "off":
+            def unexpected_client(**kwargs):
+                raise AssertionError(
+                    "Provider-off mode created a Gemini client."
+                )
+
+            monkeypatch.setattr(
+                "app.services.gemini_explainer.genai.Client",
+                unexpected_client,
+            )
+        else:
+            monkeypatch.setattr(
+                "app.services.gemini_explainer.genai.Client",
+                MockClient,
+            )
+
+        batch_rows = []
+        for scenario in scenarios:
+            lead_id = f"P07-MATRIX-{mode}-{scenario['key']}"
+            external_id = f"p07-matrix-{mode}-{scenario['key'].lower()}"
+
+            batch_rows.append({
+                "source": "manual",
+                "external_record_id": external_id,
+                "source_revision": "1",
+                "values": {
+                    "lead_id": lead_id,
+                    "contact_name": "Fixture Contact",
+                    "contact_email": "fixture@example.com",
+                    "source": "manual",
+                    "stage": "new",
+                    "contact_available": scenario["contact_available"],
+                    "synthetic_outreach_status": scenario["outreach"],
+                    "pending_follow_up": False,
+                    "engagement_events": [],
+                    "received_at": scenario["received_at"],
+                },
+            })
+
+        batch_response = p02_client.post(
+            "/api/v1/intake-batches",
+            headers=headers,
+            json={
+                "intake_type": "manual",
+                "idempotency_key": f"p07-matrix-{mode}-batch",
+                "source": "manual",
+                "rows": batch_rows,
+            },
+        )
+        assert batch_response.status_code == 201, batch_response.text
+
+        batch_id = batch_response.json()["batch_id"]
+        process_response = p02_client.post(
+            f"/api/v1/intake-batches/{batch_id}/process",
+            headers=headers,
+        )
+        assert process_response.status_code == 200, process_response.text
+
+        leads = {
+            lead.lead_id.rsplit("-", 1)[-1]: lead
+            for lead in p01_db_session.scalars(
+                select(ScopedLead).where(
+                    ScopedLead.organization_id == organization.id,
+                    ScopedLead.team_id == team.id,
+                )
+            ).all()
+            if lead.lead_id.startswith(f"P07-MATRIX-{mode}-")
+        }
+        assert set(leads) == {"A", "B", "C", "D"}
+
+        # Assign only the two eligible scenarios, consistently in all modes.
+        for key in ("A", "B"):
+            obligation = p01_db_session.scalar(
+                select(Obligation).where(
+                    Obligation.lead_id == leads[key].id,
+                    Obligation.kind == "initial",
+                )
+            )
+            assert obligation is not None, (mode, key)
+            obligation.assigned_user_id = (
+                p01_db_session.scalar(
+                    select(AppUser).where(
+                        AppUser.username == "p02-intake-test-user"
+                    )
+                ).id
+            )
+
+        p01_db_session.commit()
+
+        # Process all four durable jobs. A True return means a job was
+        # claimed, so verify completion in the database below.
+        for index in range(4):
+            assert process_one_job(
+                p01_db_session,
+                f"p07-matrix-{mode}-{index}",
+            ) is True
+
+        jobs = p01_db_session.scalars(
+            select(WorkflowJob).where(
+                WorkflowJob.lead_id.in_(
+                    [lead.id for lead in leads.values()]
+                )
+            )
+        ).all()
+        assert len(jobs) == 4
+        assert all(job.status == "completed" for job in jobs), [
+            (job.status, job.last_error) for job in jobs
+        ]
+
+        runs = {
+            key: p01_db_session.scalar(
+                select(WorkflowRun).where(
+                    WorkflowRun.lead_id == leads[key].id
+                )
+            )
+            for key in ("A", "B", "C", "D")
+        }
+        assert all(run is not None for run in runs.values())
+
+        for key, run in runs.items():
+            trace = next(
+                item
+                for item in run.decision_snapshot["execution_trace"]
+                if item["node"] == "gemini_explanation"
+            )
+            assert trace["status"] == expected_status, (mode, key, trace)
+            assert trace["reason"] == expected_reason, (mode, key, trace)
+
+            assert run.decision_snapshot["workflow_status"] == "completed"
+            assert run.eligible is (key in ("A", "B"))
+
+        # Check that the provider received only the approved evidence fields.
+        if mode != "off":
+            assert len(prompts) == 4
+            for prompt in prompts:
+                evidence = json.loads(
+                    prompt.split("Structured evidence:\n", 1)[1]
+                )
+                assert set(evidence) == {
+                    "recommendation",
+                    "priority_score",
+                    "score_breakdown",
+                    "triggered_rules",
+                    "executed_agents",
+                }
+                assert "P07-MATRIX-" not in prompt
+                assert "reasons" not in evidence
+
+        queue_response = p02_client.get(
+            "/api/v1/rep/queue",
+            headers=headers,
+        )
+        assert queue_response.status_code == 200, queue_response.text
+
+        queue = [
+            item
+            for item in queue_response.json()
+            if item["external_lead_id"].startswith(
+                f"P07-MATRIX-{mode}-"
+            )
+        ]
+        assert [item["external_lead_id"] for item in queue] == [
+            leads[key].lead_id
+            for key in ("A", "B")
+        ]
+
+        results[mode] = {
+            "runs": {
+                key: {
+                    "recommendation": run.recommendation,
+                    "score": run.score,
+                    "eligible": run.eligible,
+                    "reason_codes": run.reason_codes,
+                    "eligibility": run.decision_snapshot["eligibility"],
+                    "clock": {
+                        field: value
+                        for field, value in (
+                            run.decision_snapshot["initial_response_clock"]
+                            or {}
+                        ).items()
+                        if field != "obligation_id"
+                    },
+                    "agent_sequence": run.decision_snapshot["agent_sequence"],
+                    "explanation": run.decision_snapshot["explanation"]["summary"],
+                }
+                for key, run in runs.items()
+            },
+            "queue": [
+                {
+                    "external_lead_id": item["external_lead_id"].rsplit("-", 1)[-1],
+                    "kind": item["kind"],
+                    "status": item["status"],
+                    "due_at": item["due_at"],
+                }
+                for item in queue
+            ],
+        }
+
+    baseline = results["off"]
+
+    for mode in modes:
+        if mode == "off":
+            continue
+
+        for key in ("A", "B", "C", "D"):
+            expected = baseline["runs"][key]
+            actual = results[mode]["runs"][key]
+
+            for field in (
+                "recommendation",
+                "score",
+                "eligible",
+                "reason_codes",
+                "eligibility",
+                "clock",
+                "agent_sequence",
+            ):
+                assert actual[field] == expected[field], (
+                    mode, key, field, actual[field], expected[field]
+                )
+
+        assert results[mode]["queue"] == baseline["queue"], mode
+
+    # The published scenario clock expectations remain unchanged.
+    assert baseline["runs"]["A"]["clock"]["due_at"] == (
+        "2026-11-23T09:20:00+05:30"
+    )
+    assert baseline["runs"]["B"]["clock"]["due_at"] == (
+        "2026-11-23T09:30:00+05:30"
+    )
