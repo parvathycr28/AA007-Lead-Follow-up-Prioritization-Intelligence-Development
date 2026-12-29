@@ -304,3 +304,38 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 - Live provider behavior and generated explanation correctness remain unqualified.
 - Keep provider enhancement disabled for customer production use pending P07-G01 safeguards and applicable provider/customer qualification.
 - P05-G05 deferral eligibility/policy restrictions, P05 escalation-recipient schema qualification, P06-G01–G04, P04-G01, and P02-F01 retain their prior dispositions; this P07 reconciliation does not close, reopen, or supersede them.
+
+---
+
+## P08 — AX-10: Read-only CRM Feed and Reconciliation
+
+### P08-G01 — Provider and customer qualification: OPEN
+- No customer-approved CRM provider, connection scope, or commissioned sandbox is identified in the accepted project evidence.
+- Provider-neutral contracts and synthetic tests do not establish provider qualification or customer approval.
+- **Owner:** Product Lead/customer for provider and connection approval; Engineering for technical qualification.
+- **Disposition:** OPEN. Do not select or represent a provider as approved without documented authorization.
+
+### P08-G02 — Identity, mapping and source precedence: OPEN
+- Stable external identity fields, source-to-internal mappings, field-level precedence, chronology/version semantics, conflict-review ownership, and mapping-review separation of duties require customer/source-steward decisions.
+- Existing source observations and intake replay checks do not establish approved chronology or automatic source-update policy.
+- **Owner:** Product Lead/customer and designated source steward; Engineering for implementation.
+- **Disposition:** OPEN. New or conflicting source revisions must not silently overwrite accepted lead state.
+
+### P08-G03 — Cursor recovery, revocation and freshness: OPEN
+- Durable checkpoint semantics, interrupted/unknown import recovery, credential revocation and rotation, stale-source thresholds, retention, and operational recovery targets require explicit design and qualification.
+- No secure third-party credential-management integration has been established by the current application authentication mechanism.
+- **Owner:** Engineering for recovery/security design; customer and operational owner for credential, freshness and service policies.
+- **Disposition:** OPEN. Do not persist provider credentials in plaintext or claim live credential-vault/revocation qualification.
+
+### P08-G04 — Scope authorization and operational ownership: OPEN
+- Customer-approved organization/team boundaries, connection administration, exception ownership, audit/retention requirements, and recovery/load targets remain to be confirmed.
+- **Owner:** Product Lead/customer for access and operating policy; Engineering for server-side enforcement and evidence.
+- **Disposition:** OPEN. All connection, mapping, import, cursor and source-record access must be organization/team scoped.
+
+### P08 phase boundary and validation status
+- Only one approved read-only CRM feed is in scope. CRM write-back, automatic external activities, lead contact and automatic follow-up scheduling remain excluded.
+- Existing manual and CSV intake must remain independently usable during connector failure, revocation or stale-source conditions.
+- Developer-executed synthetic implementation checks are recorded in `docs/p08-validation.md` (37 P08 tests and 231 backend tests passed on the uncommitted working-tree candidate). These results do not establish P08-V01 acceptance.
+- P08-V01 remains NOT_RUN; provider qualification and the untested acceptance cases remain open.
+- Provider qualification remains OPEN until a customer-approved provider and commissioned sandbox are available and tested.
+- P07-G01–G04 and their accepted limitations/restrictions remain unchanged; P08 does not reopen P07 or authorize live Gemini use.
