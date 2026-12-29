@@ -101,7 +101,7 @@ def validate_lead_values(values: dict[str, Any]) -> list[dict[str, str]]:
     return errors
 
 
-def stage_intake_batch(db, user, request):
+def stage_intake_batch(db, user, request, *, commit=True):
     """Persist a submitted intake batch and its validated row snapshots."""
     from uuid import uuid4
 
@@ -213,10 +213,11 @@ def stage_intake_batch(db, user, request):
         db.add(intake_row)
         rows.append(intake_row)
 
-    db.commit()
-    db.refresh(batch)
-    for row in rows:
-        db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(batch)
+        for row in rows:
+            db.refresh(row)
     return batch, rows, False
 
 

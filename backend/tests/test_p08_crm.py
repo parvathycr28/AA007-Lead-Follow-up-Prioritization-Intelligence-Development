@@ -804,7 +804,7 @@ def test_p08_draft_connection_rejects_page_ingestion(
     ) == 0
 
 
-def test_p08_simulated_ingestion_persists_review_evidence_without_creating_leads(
+def test_p08_simulated_ingestion_persists_shared_intake_outcomes(
     p08_client,
     p01_db_session,
 ):
@@ -869,8 +869,8 @@ def test_p08_simulated_ingestion_persists_review_evidence_without_creating_leads
         )
     )
     assert event is not None
-    assert event.processing_status == "needs_review"
-    assert event.review_reason == "provider_chronology_unqualified"
+    assert event.processing_status == "accepted"
+    assert event.review_reason is None
     assert event.payload_snapshot == {
         "lead_id": "external-lead-001",
         "contact_name": "Example Contact",
@@ -900,22 +900,33 @@ def test_p08_simulated_ingestion_persists_review_evidence_without_creating_leads
         select(func.count()).select_from(ScopedLead).where(
             ScopedLead.organization_id == organization.id
         )
-    ) == 0
+    ) == 1
     assert p01_db_session.scalar(
         select(func.count()).select_from(SourceObservation).where(
             SourceObservation.organization_id == organization.id
         )
-    ) == 0
+    ) == 1
     assert p01_db_session.scalar(
         select(func.count()).select_from(Obligation).where(
             Obligation.organization_id == organization.id
         )
     ) == 0
+
+    workflow_job = p01_db_session.scalar(
+        select(WorkflowJob).where(
+            WorkflowJob.organization_id == organization.id
+        )
+    )
+    assert workflow_job is not None
+    assert workflow_job.payload["eligibility"] == {
+        "eligible": False,
+        "reason_codes": ["OUTREACH_STATUS_UNKNOWN"],
+    }
     assert p01_db_session.scalar(
         select(func.count()).select_from(WorkflowJob).where(
             WorkflowJob.organization_id == organization.id
         )
-    ) == 0
+    ) == 1
 
     audit = p01_db_session.scalar(
         select(AuditEvent).where(
@@ -926,6 +937,9 @@ def test_p08_simulated_ingestion_persists_review_evidence_without_creating_leads
     assert audit is not None
     assert audit.evidence["write_back"] is False
     assert audit.evidence["provider_qualification"] == "not_independently_verified"
+    assert audit.evidence["intake_accepted"] == 1
+    assert audit.evidence["intake_review"] == 0
+    assert audit.evidence["intake_batch_id"] is not None
 
 
 def test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor(
@@ -974,6 +988,16 @@ def test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor
     first = p08_client.post(url, headers=headers, json=payload)
     assert first.status_code == 200, first.text
 
+    downstream_models = (ScopedLead, SourceObservation, Obligation, WorkflowJob)
+    downstream_counts_before_replay = tuple(
+        p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        )
+        for model in downstream_models
+    )
+
     second = p08_client.post(url, headers=headers, json=payload)
     assert second.status_code == 200, second.text
 
@@ -1001,6 +1025,16 @@ def test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor
             CRMSourceEvent.organization_id == organization.id
         )
     ) == 1
+
+    downstream_counts_after_replay = tuple(
+        p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        )
+        for model in downstream_models
+    )
+    assert downstream_counts_after_replay == downstream_counts_before_replay
 
     checkpoint = p01_db_session.get(CRMCheckpoint, first_body["checkpoint_id"])
     assert checkpoint.cursor_version == 1
@@ -1189,8 +1223,9 @@ def test_p08_same_revision_changed_payload_is_retained_as_review_conflict(
     ).all()
 
     assert len(events) == 2
-    assert all(event.processing_status == "needs_review" for event in events)
-    assert events[0].review_reason == "provider_chronology_unqualified"
+    assert events[0].processing_status == "accepted"
+    assert events[0].review_reason is None
+    assert events[1].processing_status == "needs_review"
     assert events[1].review_reason == "same_revision_payload_conflict"
     assert events[0].payload_snapshot["contact_name"] == "Original Name"
     assert events[1].payload_snapshot["contact_name"] == "Changed Name"
@@ -1491,7 +1526,8 @@ def test_p08_distinct_revisions_are_retained_for_review_without_chronology_assum
     )
     assert second.status_code == 200, second.text
     assert second.json()["records_inserted"] == 1
-    assert second.json()["records_conflicts"] == 0
+    assert second.json()["records_conflicts"] == 1
+    assert second.json()["status"] == "completed_with_errors"
 
     events = list(
         p01_db_session.scalars(
@@ -1508,13 +1544,30 @@ def test_p08_distinct_revisions_are_retained_for_review_without_chronology_assum
         "provider-revision-A",
         "provider-revision-B",
     }
-    assert {event.processing_status for event in events} == {"needs_review"}
-    assert {
-        event.review_reason for event in events
-    } == {"provider_chronology_unqualified"}
+    assert events[0].processing_status == "accepted"
+    assert events[0].review_reason is None
+    assert events[1].processing_status == "needs_review"
+    assert events[1].review_reason == "existing_identity_revision_review"
     assert {
         event.payload_snapshot["contact_name"] for event in events
     } == {"Original Name", "Earlier Occurrence Name"}
+
+    accepted_lead = p01_db_session.scalar(
+        select(ScopedLead).where(
+            ScopedLead.organization_id == organization.id,
+            ScopedLead.team_id == team.id,
+            ScopedLead.lead_id == "revision-review-contact",
+        )
+    )
+    assert accepted_lead is not None
+    assert accepted_lead.lead_id == "revision-review-contact"
+    assert accepted_lead.stage == "new"
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation).where(
+            SourceObservation.organization_id == organization.id,
+            SourceObservation.external_record_id == "revision-review-contact",
+        )
+    ) == 1
 
 
 @pytest.mark.parametrize(
@@ -1686,9 +1739,11 @@ def test_p08_duplicate_source_revision_within_page_is_deduplicated(
     ) == 1
 
 
+@pytest.mark.parametrize("reverse_order", [False, True])
 def test_p08_changed_payload_same_revision_within_page_is_conflicted(
     p08_client,
     p01_db_session,
+    reverse_order,
 ):
     organization, team = create_scope(p01_db_session, "P08 Intra-page Conflict")
     user, token = create_user(
@@ -1729,7 +1784,11 @@ def test_p08_changed_payload_same_revision_within_page_is_conflicted(
             "page_key": "intra-page-conflict-page",
             "expected_cursor_version": 0,
             "next_cursor_reference": "opaque-intra-page-conflict-cursor",
-            "records": [first_record, changed_record],
+            "records": (
+                [changed_record, first_record]
+                if reverse_order
+                else [first_record, changed_record]
+            ),
         },
     )
 
@@ -1737,15 +1796,33 @@ def test_p08_changed_payload_same_revision_within_page_is_conflicted(
     assert response.json()["records_received"] == 2
     assert response.json()["records_inserted"] == 2
     assert response.json()["records_duplicates"] == 0
-    assert response.json()["records_conflicts"] == 1
+    assert response.json()["records_conflicts"] == 2
     events = p01_db_session.scalars(
         select(CRMSourceEvent).where(
             CRMSourceEvent.organization_id == organization.id
         )
     ).all()
     assert len(events) == 2
-    assert all(event.processing_status == "needs_review" for event in events)
-    assert sum(
+    accepted_events = [
+        event for event in events if event.processing_status == "accepted"
+    ]
+    review_events = [
+        event for event in events if event.processing_status == "needs_review"
+    ]
+    assert accepted_events == []
+    assert len(review_events) == 2
+    assert all(
         event.review_reason == "same_revision_payload_conflict"
-        for event in events
-    ) == 1
+        for event in review_events
+    )
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    ) == 0
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation).where(
+            SourceObservation.organization_id == organization.id
+        )
+    ) == 0

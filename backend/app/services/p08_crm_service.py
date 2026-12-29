@@ -666,10 +666,23 @@ class P08CRMService:
             db.add(import_run)
             db.flush()
 
+            from collections import defaultdict
+
+            from app.models.intake_api import IntakeBatchCreate, IntakeRowInput
+            from app.services.intake_processing_service import process_intake_batch
+            from app.services.intake_service import stage_intake_batch
+
             inserted = 0
             duplicates = 0
             conflicts = 0
+            rejected = 0
+            intake_accepted = 0
+            intake_review = 0
+            intake_batch_id = None
             page_revision_hashes: dict[tuple[str, str], set[str]] = {}
+            records_by_external_id = defaultdict(set)
+            page_revision_payload_hashes = defaultdict(set)
+            mapped_records = []
 
             for record in request.records:
                 if record.source_occurred_at is not None and (
@@ -686,11 +699,22 @@ class P08CRMService:
                     mapping.mapping_definition,
                 )
                 payload_hash = P08CRMService._canonical_hash(mapped_payload)
-
                 revision_key = (
                     record.external_record_id,
                     record.source_revision,
                 )
+                records_by_external_id[record.external_record_id].add(
+                    record.source_revision
+                )
+                page_revision_payload_hashes[revision_key].add(payload_hash)
+                mapped_records.append(
+                    (record, mapped_payload, payload_hash, revision_key)
+                )
+
+            intake_candidates = []
+            intake_events = []
+
+            for record, mapped_payload, payload_hash, revision_key in mapped_records:
                 existing_events = db.scalars(
                     select(CRMSourceEvent).where(
                         CRMSourceEvent.organization_id == user.organization_id,
@@ -710,33 +734,118 @@ class P08CRMService:
                     duplicates += 1
                     continue
 
-                review_reason = (
-                    "same_revision_payload_conflict"
-                    if known_payload_hashes
-                    else "provider_chronology_unqualified"
+                prior_identity_event = db.scalar(
+                    select(CRMSourceEvent.id).where(
+                        CRMSourceEvent.organization_id == user.organization_id,
+                        CRMSourceEvent.connection_id == connection.id,
+                        CRMSourceEvent.external_record_id == record.external_record_id,
+                    ).limit(1)
                 )
+
+                review_reason = None
+                if (
+                    known_payload_hashes
+                    or len(page_revision_payload_hashes[revision_key]) > 1
+                ):
+                    review_reason = "same_revision_payload_conflict"
+                elif len(records_by_external_id[record.external_record_id]) > 1:
+                    review_reason = "multiple_page_revisions_require_review"
+                elif prior_identity_event is not None:
+                    review_reason = "existing_identity_revision_review"
+                elif (
+                    len(record.external_record_id) > 200
+                    or len(record.source_revision) > 150
+                ):
+                    review_reason = "intake_identity_value_too_long"
+
                 page_revision_hashes.setdefault(revision_key, set()).add(
                     payload_hash
                 )
-                db.add(
-                    CRMSourceEvent(
-                        organization_id=user.organization_id,
-                        team_id=connection.team_id,
-                        connection_id=connection.id,
-                        import_run_id=import_run.id,
+
+                event = CRMSourceEvent(
+                    organization_id=user.organization_id,
+                    team_id=connection.team_id,
+                    connection_id=connection.id,
+                    import_run_id=import_run.id,
+                    external_record_id=record.external_record_id,
+                    source_revision=record.source_revision,
+                    payload_hash=payload_hash,
+                    payload_snapshot=mapped_payload,
+                    source_occurred_at=record.source_occurred_at,
+                    received_at=now,
+                    processing_status="needs_review" if review_reason else "pending",
+                    review_reason=review_reason,
+                )
+                db.add(event)
+                inserted += 1
+
+                if review_reason:
+                    conflicts += 1
+                    continue
+
+                source_name = f"crm:{connection.id}"
+                intake_values = {
+                    **mapped_payload,
+                    "source": source_name,
+                }
+                if record.source_occurred_at is not None:
+                    intake_values["source_occurred_at"] = (
+                        record.source_occurred_at.isoformat()
+                    )
+
+                intake_candidates.append(
+                    IntakeRowInput(
+                        source=source_name,
                         external_record_id=record.external_record_id,
                         source_revision=record.source_revision,
-                        payload_hash=payload_hash,
-                        payload_snapshot=mapped_payload,
-                        source_occurred_at=record.source_occurred_at,
-                        received_at=now,
-                        processing_status="needs_review",
-                        review_reason=review_reason,
+                        values=intake_values,
                     )
                 )
-                inserted += 1
-                if known_payload_hashes:
-                    conflicts += 1
+                intake_events.append(event)
+
+            db.flush()
+
+            if intake_candidates:
+                intake_request = IntakeBatchCreate(
+                    intake_type="manual",
+                    idempotency_key=f"crm:{connection.id}:{import_run.id}",
+                    source=f"crm:{connection.id}",
+                    team_id=connection.team_id,
+                    rows=intake_candidates,
+                )
+                intake_batch, _, _ = stage_intake_batch(
+                    db,
+                    user,
+                    intake_request,
+                    commit=False,
+                )
+                db.flush()
+                intake_batch_id = str(intake_batch.id)
+
+                _, intake_rows = process_intake_batch(
+                    db,
+                    user,
+                    intake_batch.id,
+                    commit=False,
+                )
+
+                for event, row in zip(intake_events, intake_rows):
+                    event.processed_at = now
+                    if row.status == "accepted":
+                        event.processing_status = "accepted"
+                        event.review_reason = None
+                        intake_accepted += 1
+                    else:
+                        event.processing_status = "needs_review"
+                        event.review_reason = (
+                            "shared_intake_invalid"
+                            if row.status == "invalid"
+                            else "shared_intake_needs_review"
+                        )
+                        intake_review += 1
+                        conflicts += 1
+                        if row.status == "invalid":
+                            rejected += 1
 
             db.flush()
 
@@ -748,10 +857,12 @@ class P08CRMService:
             checkpoint.updated_at = now
 
             import_run.records_processed = inserted + duplicates
-            import_run.records_rejected = 0
+            import_run.records_rejected = rejected
             import_run.records_conflicts = conflicts
             import_run.status = (
-                "completed_with_errors" if conflicts else "completed"
+                "completed_with_errors"
+                if conflicts or rejected or intake_review
+                else "completed"
             )
             import_run.completed_at = now
 
@@ -792,6 +903,10 @@ class P08CRMService:
                         "records_inserted": inserted,
                         "records_duplicates": duplicates,
                         "records_conflicts": conflicts,
+                        "records_rejected": rejected,
+                        "intake_batch_id": intake_batch_id,
+                        "intake_accepted": intake_accepted,
+                        "intake_review": intake_review,
                     },
                     evidence={
                         "operation": "p08_ingest_page",
@@ -802,7 +917,13 @@ class P08CRMService:
                         "page_key_hash": page_key_hash,
                         "page_payload_hash": page_payload_hash,
                         "provider_qualification": "not_independently_verified",
-                        "chronology": "unqualified_all_events_require_review",
+                        "chronology": (
+                            "first_seen_records_shared_intake;"
+                            "existing_or_ambiguous_revisions_require_review"
+                        ),
+                        "intake_batch_id": intake_batch_id,
+                        "intake_accepted": intake_accepted,
+                        "intake_review": intake_review,
                         "write_back": False,
                     },
                     correlation_id=correlation_id,
