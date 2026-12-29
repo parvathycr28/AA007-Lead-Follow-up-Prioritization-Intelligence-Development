@@ -76,7 +76,7 @@ def _initial_response_clock_snapshot(obligation) -> dict | None:
     }
 
 
-def process_intake_batch(db, user, batch_id):
+def process_intake_batch(db, user, batch_id, *, commit=True):
     """Process staged rows without overwriting existing source identities."""
 
     batch = db.scalar(
@@ -386,13 +386,16 @@ def process_intake_batch(db, user, batch_id):
         if batch.status != "staged":
             batch.completed_at = now
 
-        db.commit()
+        if commit:
+            db.commit()
 
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
 
-    db.refresh(batch)
+    if commit:
+        db.refresh(batch)
 
     final_rows = db.scalars(
         select(IntakeRow)

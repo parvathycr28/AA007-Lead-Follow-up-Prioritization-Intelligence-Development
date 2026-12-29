@@ -672,7 +672,9 @@ It is not intended to:
 
 The current implementation does not include:
 
-- Live CRM integration.
+- Unapproved CRM integrations and CRM write-back. P08 permits only one
+  customer-approved, read-only CRM feed; provider qualification and
+  customer-specific mapping decisions remain explicit prerequisites.
 - Automatic CRM updates.
 - Automatic follow-up scheduling.
 - Persistent database-backed audit storage.

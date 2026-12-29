@@ -1,4 +1,5 @@
 from app.db.models.actions import ActionEvent
+from app.db.models.crm import CRMCheckpoint, CRMConnection, CRMFieldMapping, CRMImportRun, CRMPageReceipt, CRMSourceEvent
 from app.db.models.escalation_tasks import EscalationTask
 from app.db.models.audits import AuditEvent
 from app.db.models.identity import AppUser
@@ -13,6 +14,12 @@ from app.db.models.tenancy import Organization, Team
 
 __all__ = [
     "ActionEvent",
+    "CRMConnection",
+    "CRMFieldMapping",
+    "CRMImportRun",
+    "CRMSourceEvent",
+    "CRMPageReceipt",
+    "CRMCheckpoint",
     "AuditEvent",
     "Organization",
     "Team",
