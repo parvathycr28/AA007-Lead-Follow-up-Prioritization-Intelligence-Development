@@ -335,7 +335,9 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 ### P08 phase boundary and validation status
 - Only one approved read-only CRM feed is in scope. CRM write-back, automatic external activities, lead contact and automatic follow-up scheduling remain excluded.
 - Existing manual and CSV intake must remain independently usable during connector failure, revocation or stale-source conditions.
-- Developer-executed synthetic implementation checks are recorded in `docs/p08-validation.md` (37 P08 tests and 231 backend tests passed on the uncommitted working-tree candidate). These results do not establish P08-V01 acceptance.
-- P08-V01 remains NOT_RUN; provider qualification and the untested acceptance cases remain open.
+- Developer-executed synthetic implementation checks are recorded in `docs/p08-validation.md`: 38 P08 CRM tests passed in 27.94s and 232 backend tests passed in 111.81s on the P08 working-tree candidate on 2026-12-30; implementation and tests were subsequently committed as `4dfbf829a8fc82548d06147476b779465fd14a69`.
+- Exact-page replay validation now compares persisted lead, source-observation, obligation and workflow-job counts before and after replay, in addition to checking the original receipt/run, source event and cursor. The synthetic fixture creates no obligation; it does not qualify obligation creation for eligible leads.
+- Same-revision conflict, including order-independent review of both conflicting payloads within one page, duplicate-revision handling, distinct-revision review without chronology assumptions, mapping validation, selected scope checks and stale cursor-version rejection have bounded synthetic test evidence. Interrupted-import recovery, unknown outcomes, provider cursor continuation, credential revocation, stale-source behavior and manual/CSV continuity during connector failure remain NOT_RUN.
+- P08-V01 remains NOT_RUN; these bounded tests do not establish commissioned provider qualification or customer acceptance.
 - Provider qualification remains OPEN until a customer-approved provider and commissioned sandbox are available and tested.
 - P07-G01–G04 and their accepted limitations/restrictions remain unchanged; P08 does not reopen P07 or authorize live Gemini use.

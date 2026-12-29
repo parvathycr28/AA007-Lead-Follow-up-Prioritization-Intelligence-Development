@@ -14,6 +14,15 @@ No customer-approved CRM provider, commissioned sandbox, source mapping,
 or customer-specific precedence policy has been established in the
 available project evidence.
 
+## Source and evidence lineage
+
+- Accepted P07 predecessor merge: `fc3d3e7`.
+- Accepted P07 evidence commit: `2c404a48045839dbdc12e0eb3567881cd32e23a5`.
+- P07 accepted entry archive: `repomix-p08-entry-p07-accepted.xml` (checksum verified).
+- P08 implementation and test commit: `4dfbf829a8fc82548d06147476b779465fd14a69`.
+- P08 validation archive: `repomix-p08-validation.xml`; its SHA-256 is recorded in the accompanying sidecar and final handoff.
+- Reviewer disposition: pending independent review; no P08 acceptance is claimed.
+
 ## 1. Scope and boundaries
 
 P08 is limited to controlled, read-only ingestion from one customer-approved
@@ -55,18 +64,22 @@ customer approval.
 
 ## 3. P08-V01 — Read-only feed reconciliation
 
-| Test case | Expected result |
-|---|---|
-| Exact replay | No duplicate accepted lead, source observation, workflow job or obligation |
-| Same revision, changed payload | Conflict is retained for review; accepted state is not silently overwritten |
-| Older revision arrives late | Historical evidence is retained; accepted newer state does not regress |
-| Newer revision arrives | Chronology and approved mapping rules determine whether it is accepted or routed for review |
-| Interrupted import | Durable events can be replayed safely; checkpoint does not skip uncommitted events |
-| Unknown import outcome | State is explicit and recoverable; retry does not duplicate business obligations |
-| Credential revoked | Import is blocked, revocation is visible, and manual/CSV intake remains usable |
-| Stale source | Freshness is exposed separately from business follow-up state |
-| Cross-organization/team access | Unauthorized connection, mapping, import and source data access is denied |
-| Manual/CSV continuity | Existing manual and CSV workflows continue when the connector is unavailable |
+| Test case | Evidence status | Observed result and boundary |
+|---|---|---|
+| Exact page replay | PASS | `test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor` verifies original receipt/run identity, one source event, unchanged cursor, and unchanged downstream lead, observation, obligation and workflow-job counts. Synthetic bounded case only. |
+| Same revision, changed payload | PASS | `test_p08_same_revision_changed_payload_is_retained_as_review_conflict` retains a changed payload as review evidence without replacing accepted state. The parametrized within-page test verifies both input orders: both conflicting payloads are retained for review, neither is accepted, and no lead or source observation is created. |
+| Duplicate source revision | PASS | Same-page and new-page duplicate tests verify duplicate handling without inserting another source event. |
+| Distinct revisions / possible out-of-order arrival | PASS | `test_p08_distinct_revisions_are_retained_for_review_without_chronology_assumption` retains a distinct revision for review and verifies the previously accepted lead is unchanged. It deliberately does not qualify provider chronology or identify which revision is newer. |
+| Newer revision acceptance | NOT_RUN | No approved provider revision semantics or automatic update policy has been established. |
+| Interrupted import / checkpoint recovery | NOT_RUN | Atomic bounded page persistence is exercised, but interruption and recovery across an unknown outcome are not demonstrated. |
+| Unknown import outcome | NOT_RUN | No recovery protocol for an ambiguous provider response has been qualified. |
+| Cursor continuation and recovery | NOT_RUN | Cursor version advancement and stale-version rejection are tested; provider cursor continuation/recovery is not. |
+| Credential revoked | NOT_RUN | Synthetic credential references do not demonstrate actual revocation, rotation or secure secret management. |
+| Stale source | NOT_RUN | No freshness threshold or stale-source operating behavior is qualified. |
+| Mapping validation and review | PASS | Tests cover incomplete/unsupported and duplicate normalized targets, audited review, and reviewed-mapping immutability. Customer mapping approval remains open. |
+| Cross-organization/team access | PASS | Tests cover selected connection and mapping scope boundaries. This is not evidence for every import, cursor and source-record access path. |
+| Manual/CSV continuity during connector failure | NOT_RUN | The full backend regression passes, but no dedicated test simulates connector failure/revocation while exercising manual and CSV intake. |
+| Read-only enforcement | PASS | The ingestion audit records `write_back=False`; no provider mutation operation is implemented in this bounded synthetic path. This is not live-provider qualification. |
 
 All tests must verify both durable source evidence and business-side effects.
 Where applicable, assert counts and identities for source observations,
@@ -137,13 +150,15 @@ success as provider acceptance.
 | Evidence item | Status |
 |---|---|
 | Bounded synthetic P08 service tests | PASS — developer-executed, bounded |
-| Exact replay and duplicate-obligation checks | NOT_RUN |
-| Out-of-order revision checks | NOT_RUN |
+| Exact page replay and downstream duplicate-side-effect check | PASS — bounded synthetic case |
+| Same-revision changed-payload conflict | PASS — bounded synthetic cases |
+| Distinct-revision review without chronology assumption | PASS — bounded synthetic case; chronology qualification remains NOT_RUN |
+| Mapping validation and selected scope authorization | PASS — bounded synthetic cases |
+| Stale cursor-version rejection | PASS — bounded synthetic case; continuation/recovery remains NOT_RUN |
 | Interrupted import and checkpoint recovery | NOT_RUN |
 | Credential revocation behavior | NOT_RUN |
 | Stale-source behavior | NOT_RUN |
-| Cross-scope authorization | NOT_RUN |
-| Manual/CSV continuity regression | NOT_RUN |
+| Manual/CSV continuity during connector failure | NOT_RUN |
 | Commissioned provider sandbox validation | OPEN — provider and sandbox not approved |
 
 Synthetic tests may establish bounded local engineering behavior only.
@@ -152,30 +167,39 @@ credential-vault, or live-provider evidence.
 
 ## 7. Execution record
 
-### Developer-executed synthetic implementation checks — 2026-12-29
+### Developer-executed synthetic implementation checks — 2026-12-30
 
 | Check | Command | Observed result |
 |---|---|---|
-| P08 CRM service tests | `python -m pytest tests/test_p08_crm.py -q` | 37 passed in 26.05s |
-| Full backend regression suite | `python -m pytest tests -q` | 231 passed in 105.99s |
-| Python compilation | `python -m py_compile app/services/p08_crm_service.py tests/test_p08_crm.py` | Passed |
-| Whitespace checks | `git diff --check` and `git diff --cached --check` | Clean |
+| P08 exact page replay | `python -m pytest tests/test_p08_crm.py::test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor -q` | 1 passed in 3.74s |
+| P08 CRM service tests | `python -m pytest tests/test_p08_crm.py -q` | 38 passed in 27.94s |
+| Full backend regression suite | `python -m pytest tests -q` | 232 passed in 111.81s |
 
-These results apply to the developer's uncommitted P08 working-tree candidate,
-based on branch HEAD `46b8b0ae186678b3e5ca3fb2204a35a08eea2944`.
-The P08 changes themselves were not represented by that commit.
-They are synthetic local engineering evidence, not an exact committed
-revision, commissioned provider test, or independent reviewer result.
+These results apply to the developer's uncommitted P08 working-tree candidate.
+The replay test compares downstream persisted counts before and after exact
+page replay for leads, source observations, obligations and workflow jobs.
+The test fixture does not create an obligation, so this establishes no
+additional obligation on replay in that fixture; it does not establish
+obligation creation or replay behavior for an eligible lead.
 
-The P08 CRM suite exercises the bounded cases identified in its test
-inventory, including authentication and selected scope controls, mapping
-review, default-disabled ingestion, replay, conflicts, cursor-version
-rejection and database mapping immutability. It does not establish live
-provider authentication, credential revocation, interrupted-import
-recovery, freshness qualification, or manual/CSV continuity.
+The CRM test inventory also covers selected authentication and organization/
+team scope controls, mapping validation and review, default-disabled
+ingestion, stale cursor-version rejection, source-revision deduplication,
+and changed-payload conflict retention. Within-page same-revision conflicts are order-independent: both records enter review and neither creates a lead or source observation. Distinct revisions are routed to
+review without asserting provider chronology. These are bounded synthetic
+application tests, not provider qualification.
 
-P08-V01 acceptance therefore remains NOT_RUN. Provider qualification
-remains OPEN.
+The full backend regression is evidence that the existing test suite,
+including manual and CSV intake tests, passes on this candidate. It is not a
+dedicated simulation of connector outage, credential revocation or stale
+source while manual/CSV intake is operating.
+
+The P08 implementation and synthetic tests are committed as `4dfbf829a8fc82548d06147476b779465fd14a69`.
+The developer-executed test results above were obtained on the working-tree
+candidate immediately before this implementation commit. The committed
+implementation is the source revision for the P08 validation archive.
+
+P08-V01 acceptance remains NOT_RUN. Provider qualification remains OPEN.
 
 For each further executed check, record:
 

@@ -34,3 +34,6 @@ repomix-output.xml
 # Exclude all generated Repomix bundles
 repomix-*.xml
 repomix-output.xml
+
+# Exclude generated Repomix checksum sidecars
+repomix-*.xml.sha256
