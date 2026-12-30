@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -24,6 +24,8 @@ from app.models.p08_api import (
     P08ConnectionCreateRequest,
     P08ConnectionListResponse,
     P08ConnectionResponse,
+    P08ConnectionStatusResponse,
+    P08CheckpointFreshnessResponse,
     P08FieldMappingCreateRequest,
     P08FieldMappingListResponse,
     P08FieldMappingResponse,
@@ -216,6 +218,141 @@ class P08CRMService:
         return P08ConnectionListResponse(
             count=len(records),
             connections=records,
+        )
+
+
+    @classmethod
+    def revoke_connection(
+        cls,
+        db: Session,
+        user: AppUser,
+        connection_id: UUID,
+    ) -> P08ConnectionResponse:
+        cls._require_connection_manager(user)
+        try:
+            connection = db.scalar(
+                select(CRMConnection)
+                .where(
+                    CRMConnection.id == connection_id,
+                    CRMConnection.organization_id == user.organization_id,
+                    *(
+                        [CRMConnection.team_id == user.team_id]
+                        if user.role == "manager"
+                        else []
+                    ),
+                )
+                .with_for_update()
+            )
+            if connection is None:
+                raise HTTPException(status_code=404, detail="CRM connection not found.")
+
+            previous_status = connection.status
+            if previous_status != "revoked":
+                connection.status = "revoked"
+                connection.updated_at = datetime.now(timezone.utc)
+                db.add(
+                    AuditEvent(
+                        organization_id=user.organization_id,
+                        team_id=connection.team_id,
+                        actor_id=user.id,
+                        action="crm_connection.revoked",
+                        entity_type="crm_connection",
+                        entity_id=str(connection.id),
+                        before_snapshot={"status": previous_status},
+                        after_snapshot={"status": "revoked"},
+                        evidence={
+                            "operation": "p08_revoke_connection",
+                            "provider_key": connection.provider_key,
+                            "source_steward_user_id": (
+                                str(connection.source_steward_user_id)
+                                if connection.source_steward_user_id
+                                else None
+                            ),
+                            "retrieval_blocked": True,
+                            "write_back_enabled": False,
+                        },
+                        correlation_id=str(uuid4()),
+                        idempotency_key=None,
+                    )
+                )
+                db.commit()
+                db.refresh(connection)
+            return cls._response(connection)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
+    @classmethod
+    def connection_status(
+        cls,
+        db: Session,
+        user: AppUser,
+        connection_id: UUID,
+        now: datetime | None = None,
+    ) -> P08ConnectionStatusResponse:
+        cls._require_connection_manager(user)
+        connection = db.scalar(
+            select(CRMConnection).where(
+                CRMConnection.id == connection_id,
+                CRMConnection.organization_id == user.organization_id,
+                *(
+                    [CRMConnection.team_id == user.team_id]
+                    if user.role == "manager"
+                    else []
+                ),
+            )
+        )
+        if connection is None:
+            raise HTTPException(status_code=404, detail="CRM connection not found.")
+
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None or current_time.utcoffset() is None:
+            raise ValueError("Freshness evaluation time must include a timezone.")
+
+        checkpoints = db.scalars(
+            select(CRMCheckpoint)
+            .where(
+                CRMCheckpoint.connection_id == connection.id,
+                CRMCheckpoint.organization_id == user.organization_id,
+                CRMCheckpoint.team_id == connection.team_id,
+            )
+            .order_by(CRMCheckpoint.stream_key)
+        ).all()
+
+        freshness_records = []
+        for checkpoint in checkpoints:
+            last_success = checkpoint.last_successful_sync_at
+            if connection.freshness_sla_seconds is None:
+                freshness_state = "not_configured"
+            elif last_success is None:
+                freshness_state = "never_succeeded"
+            else:
+                freshness_state = (
+                    "stale"
+                    if last_success + timedelta(
+                        seconds=connection.freshness_sla_seconds
+                    ) < current_time
+                    else "fresh"
+                )
+            freshness_records.append(
+                P08CheckpointFreshnessResponse(
+                    stream_key=checkpoint.stream_key,
+                    checkpoint_status=checkpoint.status,
+                    cursor_version=checkpoint.cursor_version,
+                    last_successful_sync_at=last_success,
+                    freshness_state=freshness_state,
+                )
+            )
+
+        return P08ConnectionStatusResponse(
+            connection_id=connection.id,
+            connection_status=connection.status,
+            source_steward_user_id=connection.source_steward_user_id,
+            freshness_sla_seconds=connection.freshness_sla_seconds,
+            checkpoints=freshness_records,
         )
 
     @staticmethod
@@ -854,6 +991,7 @@ class P08CRMService:
             checkpoint.cursor_version = next_version
             checkpoint.status = "ready"
             checkpoint.last_event_received_at = now
+            checkpoint.last_successful_sync_at = now
             checkpoint.updated_at = now
 
             import_run.records_processed = inserted + duplicates

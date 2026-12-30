@@ -41,6 +41,26 @@ class P08ConnectionListResponse(BaseModel):
 
 
 
+class P08CheckpointFreshnessResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stream_key: str
+    checkpoint_status: str
+    cursor_version: int
+    last_successful_sync_at: datetime | None
+    freshness_state: Literal["not_configured", "never_succeeded", "fresh", "stale"]
+
+
+class P08ConnectionStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: UUID
+    connection_status: str
+    source_steward_user_id: UUID | None
+    freshness_sla_seconds: int | None
+    checkpoints: list[P08CheckpointFreshnessResponse]
+
+
 P08_MAPPING_REQUIRED_TARGETS = {
     "lead_id",
     "contact_name",
