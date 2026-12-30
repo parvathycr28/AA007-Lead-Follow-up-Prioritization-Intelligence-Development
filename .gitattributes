@@ -32,3 +32,7 @@ repomix-p08-entry-p07-accepted.xml.sha256 -text
 # Preserve P08 validation archive bytes exactly.
 repomix-p08-validation.xml -text
 repomix-p08-validation.xml.sha256 -text
+
+# P08 bounded-completion evidence archive: preserve exact bytes
+repomix-p08-bounded-completion.xml -text
+repomix-p08-bounded-completion.xml.sha256 -text

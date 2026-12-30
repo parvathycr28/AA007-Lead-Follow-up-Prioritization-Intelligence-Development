@@ -228,3 +228,147 @@ used to claim live-provider acceptance.
 The final handoff must identify the exact tested commit and include a fresh,
 sanitized Repomix archive generated from that exact revision with a verified
 SHA-256 sidecar. Reviewer disposition must refer to that exact candidate.
+
+
+## 9. Bounded completion evidence — 2026-12-30
+
+### Candidate status and interpretation
+
+This section supersedes the earlier `NOT_RUN` descriptions for the specific
+synthetic behaviors listed below. Earlier execution records remain historical
+and are not rewritten.
+
+The bounded synthetic completion work is developer-executed evidence. It is
+not independent reviewer verification, commissioned-provider qualification,
+customer acceptance, or production authorization.
+
+P08-V01 overall status remains **NOT_RUN pending complete candidate
+validation and reviewer disposition**. Provider qualification remains OPEN.
+Production CRM activation remains unauthorized.
+
+### G02 — Identity, revisions and chronology
+
+- `test_p08_newer_then_older_revisions_do_not_regress_accepted_source_state`
+  verifies that the tested newer-then-older sequence does not regress
+  accepted source state.
+- Existing distinct-revision review tests continue to route revisions for
+  review rather than infer provider chronology.
+- Customer-approved stable identity, revision semantics, field precedence,
+  automatic update policy and source-steward decisions remain OPEN.
+
+### G04/G05 — Scoped synthetic adapter and operational attribution
+
+- `SyntheticCRMProviderAdapter` exercises the existing canonical
+  `P08CRMService.ingest_page` transaction path and shared intake pipeline.
+- `test_p08_synthetic_adapter_continues_from_persisted_cursor` verifies
+  sequential cursor continuation and terminal exhaustion.
+- `test_p08_status_and_revocation_enforce_team_scope_and_manager_role`
+  verifies selected manager-role and team-scope boundaries for status and
+  revocation.
+- `test_p08_revocation_blocks_synthetic_retrieval_without_mutating_ingested_state`
+  verifies revocation audit attribution, source-steward evidence, blocked
+  retrieval, unchanged accepted source state, cursor, receipts, leads and
+  obligations, and idempotent repeated revocation.
+- These tests do not establish a credential vault, live provider
+  authentication, comprehensive authorization coverage or customer-approved
+  operational ownership. G04 customer/operational decisions remain OPEN.
+
+### G06 — Interrupted import and unknown outcome recovery
+
+Developer-executed tests passed:
+
+- `test_p08_interrupted_page_rolls_back_and_identical_retry_commits_once`
+  verifies rollback on a simulated pre-commit interruption and successful
+  identical retry.
+- `test_p08_committed_page_with_lost_response_recovers_original_receipt`
+  verifies recovery of the original receipt after commit succeeds but the
+  response is lost.
+- `test_p08_synthetic_adapter_resumes_after_interruption_between_pages`
+  verifies that an interruption after page one does not advance the
+  checkpoint, and retry resumes at page two without duplicating page one.
+- `test_p08_synthetic_adapter_continues_from_persisted_cursor` verifies
+  ordinary multi-page continuation and terminal exhaustion.
+
+These are controlled synthetic failure simulations, not tests of a live
+provider's network, cursor or delivery semantics.
+
+### G07 — Simulated credential revocation
+
+`test_p08_revocation_blocks_synthetic_retrieval_without_mutating_ingested_state`
+passed. It verifies the application-level revoked state blocks subsequent
+synthetic retrieval and preserves accepted records, obligations, receipts
+and checkpoint state. It also verifies an attributable audit event and that
+repeated revocation does not create another revocation audit event.
+
+Real credential revocation, rotation, vault integration and provider-side
+access termination remain unqualified.
+
+### G08 — Connector freshness
+
+`test_p08_connection_freshness_uses_controlled_clock_and_sla` passed.
+It verifies the configured freshness SLA at 299, 300 and 301 seconds after
+the last successful retrieval, and verifies that a failed next-page attempt
+does not refresh `last_successful_sync_at` or advance the cursor.
+
+This is connector freshness evidence only. It does not change or qualify
+lead eligibility, recommendation, response deadlines or obligation clocks.
+Customer-approved freshness thresholds and operational stale-source
+treatment remain OPEN.
+
+### G09 — Eligible lead and obligation replay
+
+`test_p08_eligible_crm_lead_replay_preserves_initial_obligation` passed.
+Using a test-only eligibility decision at the shared intake boundary, it
+verifies initial obligation creation and exact page replay preservation of
+lead identity, source observation, workflow job, obligation identity and
+deadline, with no additional downstream records.
+
+The test-only eligibility seam does not add eligibility fields to the CRM
+provider payload or mapping and does not establish provider-supplied
+eligibility semantics.
+
+### G10 — Manual and CSV continuity
+
+`test_p08_manual_and_csv_intake_remain_available_after_crm_revocation`
+passed. It verifies manual and CSV intake can each stage and process leads
+while the CRM connection remains revoked.
+
+This is a bounded application test, not a production availability or
+operational service-level guarantee.
+
+### Current disposition
+
+| Requirement | Bounded synthetic evidence | Remaining boundary |
+|---|---|---|
+| G01 Provider/customer qualification | OPEN | Approved provider, customer scope and commissioned sandbox |
+| G02 Identity/chronology/mapping | PARTIAL | Customer/source-steward decisions and approved semantics |
+| G03 Recovery/revocation/freshness | PARTIAL | Vault integration, real provider semantics, policies and operational targets |
+| G04 Authorization/ownership | PARTIAL | Selected scope and audit tests; customer operating ownership remains open |
+| G05 Synthetic provider adapter | IMPLEMENTED / TESTED | Synthetic adapter only; no live provider qualification |
+| G06 Interrupted/unknown outcome recovery | TESTED | Controlled synthetic failure and retry cases |
+| G07 Revocation behavior | TESTED | Application-level simulated revocation only |
+| G08 Freshness behavior | TESTED | Controlled synthetic clock and configured SLA |
+| G09 Eligible obligation replay | TESTED | Test-only eligibility seam; bounded replay case |
+| G10 Manual/CSV continuity | TESTED | Bounded application test |
+| G11 Cumulative documentation | UPDATED | Reviewer confirmation still required |
+
+### Final developer test execution — 2026-12-30
+
+- `python -m pytest tests/test_p08_crm.py -q` — **49 passed in 19.96s**.
+- `python -m pytest tests -q` — **243 passed in 57.80s**.
+- The full backend regression run includes the P08 CRM module tests.
+
+### Validation still required before handoff
+
+- Verify migration state and repository consistency.
+- Run `git diff --check` and inspect the final diff.
+- Regenerate the sanitized Repomix evidence archive from the exact final
+  candidate revision and verify its SHA-256 sidecar.
+- Obtain reviewer confirmation against that exact candidate.
+
+No independent reviewer execution, complete migration re-execution,
+independent raw-byte checksum recalculation or exhaustive Sets 01–04
+comparison is claimed by this developer record.
+
+P08 closure and P09 progression remain pending reviewer disposition.
+Production activation remains unauthorized.

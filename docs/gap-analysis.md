@@ -310,34 +310,62 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 ## P08 — AX-10: Read-only CRM Feed and Reconciliation
 
 ### P08-G01 — Provider and customer qualification: OPEN
-- No customer-approved CRM provider, connection scope, or commissioned sandbox is identified in the accepted project evidence.
-- Provider-neutral contracts and synthetic tests do not establish provider qualification or customer approval.
+- No customer-approved CRM provider, connection scope or commissioned sandbox is established in the accepted project evidence.
+- Synthetic provider-neutral implementation and tests do not establish provider qualification or customer approval.
 - **Owner:** Product Lead/customer for provider and connection approval; Engineering for technical qualification.
 - **Disposition:** OPEN. Do not select or represent a provider as approved without documented authorization.
 
 ### P08-G02 — Identity, mapping and source precedence: OPEN
-- Stable external identity fields, source-to-internal mappings, field-level precedence, chronology/version semantics, conflict-review ownership, and mapping-review separation of duties require customer/source-steward decisions.
-- Existing source observations and intake replay checks do not establish approved chronology or automatic source-update policy.
+- The bounded regression test verifies that the tested newer-then-older sequence does not regress accepted state. Distinct revisions remain reviewable rather than relying on unapproved chronology assumptions.
+- Stable external identity, source-to-internal mappings, field precedence, approved chronology/version semantics, conflict-review ownership and mapping-review separation of duties still require customer/source-steward decisions.
 - **Owner:** Product Lead/customer and designated source steward; Engineering for implementation.
 - **Disposition:** OPEN. New or conflicting source revisions must not silently overwrite accepted lead state.
 
-### P08-G03 — Cursor recovery, revocation and freshness: OPEN
-- Durable checkpoint semantics, interrupted/unknown import recovery, credential revocation and rotation, stale-source thresholds, retention, and operational recovery targets require explicit design and qualification.
-- No secure third-party credential-management integration has been established by the current application authentication mechanism.
+### P08-G03 — Cursor recovery, revocation and freshness: PARTIAL
+- Developer-executed synthetic tests now cover pre-commit rollback and retry, commit-success/response-loss replay, interruption between pages and cursor continuation, application-level revocation, and controlled-clock freshness including failed retrieval not refreshing last-success time.
+- Real provider cursor semantics, secure credential storage/rotation/revocation, retention, customer-approved freshness thresholds and operational recovery targets remain unqualified.
 - **Owner:** Engineering for recovery/security design; customer and operational owner for credential, freshness and service policies.
-- **Disposition:** OPEN. Do not persist provider credentials in plaintext or claim live credential-vault/revocation qualification.
+- **Disposition:** PARTIAL. Do not claim live credential-vault or provider-side revocation qualification.
 
-### P08-G04 — Scope authorization and operational ownership: OPEN
-- Customer-approved organization/team boundaries, connection administration, exception ownership, audit/retention requirements, and recovery/load targets remain to be confirmed.
+### P08-G04 — Scope authorization and operational ownership: PARTIAL
+- Developer-executed tests verify selected manager-role and team-scope boundaries for status/revocation and an attributable revocation audit event containing source-steward evidence.
+- Customer-approved organization/team boundaries, comprehensive authorization coverage, exception ownership, audit/retention requirements and recovery/load targets remain to be confirmed.
 - **Owner:** Product Lead/customer for access and operating policy; Engineering for server-side enforcement and evidence.
-- **Disposition:** OPEN. All connection, mapping, import, cursor and source-record access must be organization/team scoped.
+- **Disposition:** PARTIAL. All connection, mapping, import, cursor and source-record access must remain organization/team scoped.
+
+### P08-G05 — Synthetic provider adapter: IMPLEMENTED / TESTED
+- A fixture-backed synthetic adapter uses the existing canonical CRM page-ingestion transaction and shared intake/reconciliation/checkpoint services.
+- Sequential pagination, persisted cursor continuation and terminal-page behavior have dedicated tests.
+- **Boundary:** Synthetic adapter only. No customer-approved provider, external CRM or live customer data is used. Provider-specific authentication and source semantics remain unqualified.
+
+### P08-G06 — Interrupted import and unknown outcome recovery: TESTED
+- Tests cover rollback before commit followed by identical retry, commit succeeding with a lost response followed by recovery of the original receipt, and interruption between pages followed by continuation from the persisted cursor.
+- **Boundary:** Controlled synthetic failures; live provider delivery and cursor semantics remain unqualified.
+
+### P08-G07 — Simulated credential revocation: TESTED
+- The revocation test verifies subsequent synthetic retrieval is blocked, accepted source state and obligations remain unchanged, the checkpoint does not advance, and the revocation audit event is attributable and idempotent.
+- **Boundary:** Application-level simulated revocation only. No secure credential-vault integration or provider-side revocation is established.
+
+### P08-G08 — Connector freshness: TESTED
+- A controlled-clock test verifies the configured SLA boundary and confirms a failed next-page attempt does not refresh the last-success timestamp or advance the cursor.
+- **Boundary:** Customer-approved thresholds and operational stale-source treatment remain open. Connector freshness is separate from eligibility, priority, response and obligation clocks.
+
+### P08-G09 — Eligible lead obligation replay: TESTED
+- A test-only eligibility seam at the shared intake boundary verifies initial obligation creation and preservation of lead identity, source observation, workflow job, obligation ID and deadline during exact replay, without duplicate downstream records.
+- **Boundary:** The test-only eligibility seam does not add eligibility fields to CRM mappings or establish provider-supplied eligibility semantics.
+
+### P08-G10 — Manual/CSV continuity: TESTED
+- A dedicated test verifies manual and CSV intake can stage and process leads while the CRM connection remains revoked.
+- **Boundary:** Bounded application behavior, not a production availability or service-level guarantee.
+
+### P08-G11 — Cumulative documentation: UPDATED
+- `docs/p08-validation.md` records the bounded synthetic completion evidence, remaining qualification dependencies, release restrictions and final validation requirements.
+- P02–P07 gap history and dispositions are preserved. P08 documentation does not close or supersede earlier phase limitations.
 
 ### P08 phase boundary and validation status
 - Only one approved read-only CRM feed is in scope. CRM write-back, automatic external activities, lead contact and automatic follow-up scheduling remain excluded.
-- Existing manual and CSV intake must remain independently usable during connector failure, revocation or stale-source conditions.
-- Developer-executed synthetic implementation checks are recorded in `docs/p08-validation.md`: 38 P08 CRM tests passed in 27.94s and 232 backend tests passed in 111.81s on the P08 working-tree candidate on 2026-12-30; implementation and tests were subsequently committed as `4dfbf829a8fc82548d06147476b779465fd14a69`.
-- Exact-page replay validation now compares persisted lead, source-observation, obligation and workflow-job counts before and after replay, in addition to checking the original receipt/run, source event and cursor. The synthetic fixture creates no obligation; it does not qualify obligation creation for eligible leads.
-- Same-revision conflict, including order-independent review of both conflicting payloads within one page, duplicate-revision handling, distinct-revision review without chronology assumptions, mapping validation, selected scope checks and stale cursor-version rejection have bounded synthetic test evidence. Interrupted-import recovery, unknown outcomes, provider cursor continuation, credential revocation, stale-source behavior and manual/CSV continuity during connector failure remain NOT_RUN.
-- P08-V01 remains NOT_RUN; these bounded tests do not establish commissioned provider qualification or customer acceptance.
+- Final developer test execution on 2026-12-30: P08 CRM module, 49 passed in 19.96s; full backend regression suite, 243 passed in 57.80s. These are developer-executed results, not independent reviewer execution.
+- P08-V01 overall remains NOT_RUN pending complete candidate validation and reviewer disposition. This is not a claim of commissioned provider qualification or customer acceptance.
 - Provider qualification remains OPEN until a customer-approved provider and commissioned sandbox are available and tested.
+- Production CRM activation is not authorized. Manual/CSV intake remains independently usable.
 - P07-G01–G04 and their accepted limitations/restrictions remain unchanged; P08 does not reopen P07 or authorize live Gemini use.

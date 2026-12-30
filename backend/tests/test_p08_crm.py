@@ -1,6 +1,7 @@
 import pytest
 from datetime import datetime, timezone
 from uuid import uuid4
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +24,8 @@ from app.db.models.jobs import WorkflowJob
 from app.db.session import get_db
 from app.main import app
 from app.security.authentication import hash_access_token
+from app.services.p08_synthetic_crm_provider import SyntheticCRMProviderAdapter
+from app.services.p08_crm_service import P08CRMService
 
 
 def create_scope(db, name):
@@ -894,7 +897,8 @@ def test_p08_simulated_ingestion_persists_shared_intake_outcomes(
     assert checkpoint.cursor_version == 1
     assert checkpoint.status == "ready"
     assert checkpoint.cursor_reference == "opaque-test-cursor-1"
-    assert checkpoint.last_successful_sync_at is None
+    assert checkpoint.last_successful_sync_at is not None
+    assert checkpoint.last_successful_sync_at == checkpoint.last_event_received_at
 
     assert p01_db_session.scalar(
         select(func.count()).select_from(ScopedLead).where(
@@ -940,6 +944,573 @@ def test_p08_simulated_ingestion_persists_shared_intake_outcomes(
     assert audit.evidence["intake_accepted"] == 1
     assert audit.evidence["intake_review"] == 0
     assert audit.evidence["intake_batch_id"] is not None
+
+
+
+def test_p08_synthetic_adapter_continues_from_persisted_cursor(
+    p08_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P08 Synthetic Adapter Pagination"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-adapter-pages", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client,
+        p01_db_session,
+        organization,
+        team,
+        user,
+        token,
+    )
+
+    pages = [
+        {
+            "page_key": "adapter-page-1",
+            "next_cursor_reference": "adapter-cursor-1",
+            "records": [
+                {
+                    "external_record_id": "adapter-lead-001",
+                    "source_revision": "revision-1",
+                    "source_occurred_at": "2026-12-29T09:00:00Z",
+                    "payload": {
+                        "Id": "adapter-lead-001",
+                        "Name": "First Adapter Contact",
+                        "Email": "first@example.test",
+                        "Status": "new",
+                        "Description": "First fixture page",
+                    },
+                }
+            ],
+        },
+        {
+            "page_key": "adapter-page-2",
+            "next_cursor_reference": "adapter-cursor-2",
+            "records": [
+                {
+                    "external_record_id": "adapter-lead-002",
+                    "source_revision": "revision-1",
+                    "source_occurred_at": "2026-12-29T10:00:00Z",
+                    "payload": {
+                        "Id": "adapter-lead-002",
+                        "Name": "Second Adapter Contact",
+                        "Email": "second@example.test",
+                        "Status": "new",
+                        "Description": "Second fixture page",
+                    },
+                }
+            ],
+        },
+    ]
+
+    first = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session,
+        user,
+        connection.id,
+        mapping.id,
+        "contacts",
+        pages,
+    )
+    assert first.status == "completed"
+    assert first.replayed is False
+    assert first.cursor_version == 1
+
+    second = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session,
+        user,
+        connection.id,
+        mapping.id,
+        "contacts",
+        pages,
+    )
+    assert second.status == "completed"
+    assert second.replayed is False
+    assert second.cursor_version == 2
+
+    exhausted = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session,
+        user,
+        connection.id,
+        mapping.id,
+        "contacts",
+        pages,
+    )
+    assert exhausted is None
+
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id,
+            CRMCheckpoint.stream_key == "contacts",
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.cursor_version == 2
+    assert checkpoint.cursor_reference == "adapter-cursor-2"
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    ) == 2
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    ) == 2
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    ) == 2
+
+
+
+def test_p08_revocation_blocks_synthetic_retrieval_without_mutating_ingested_state(
+    p08_client, p01_db_session
+):
+    organization, team = create_scope(p01_db_session, "P08 Revocation")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-revocation", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+    connection.source_steward_user_id = user.id
+    p01_db_session.commit()
+    pages = [{
+        "page_key": "revocation-page-1",
+        "next_cursor_reference": "revocation-cursor-1",
+        "records": [{
+            "external_record_id": "revocation-lead-001",
+            "source_revision": "revision-1",
+            "source_occurred_at": "2026-12-29T09:00:00Z",
+            "payload": {
+                "Id": "revocation-lead-001",
+                "Name": "Revocation Contact",
+                "Email": "revocation@example.test",
+                "Status": "new",
+                "Description": "Retained accepted source row",
+            },
+        }],
+    }]
+
+    first = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "contacts", pages
+    )
+    assert first.cursor_version == 1
+
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id,
+            CRMCheckpoint.stream_key == "contacts",
+        )
+    )
+    cursor_before = checkpoint.cursor_reference
+    version_before = checkpoint.cursor_version
+    sync_before = checkpoint.last_successful_sync_at
+    events_before = p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    )
+    receipts_before = p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    )
+    leads_before = p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    )
+    obligations_before = p01_db_session.scalar(
+        select(func.count()).select_from(Obligation).where(
+            Obligation.organization_id == organization.id
+        )
+    )
+
+    revoked = p08_client.post(
+        f"/api/v1/crm/connections/{connection.id}/revoke",
+        headers=auth(token),
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "revoked"
+
+    revocation_audit = p01_db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.action == "crm_connection.revoked",
+            AuditEvent.entity_id == str(connection.id),
+        )
+    )
+    assert revocation_audit is not None
+    assert revocation_audit.organization_id == organization.id
+    assert revocation_audit.team_id == team.id
+    assert revocation_audit.actor_id == user.id
+    assert revocation_audit.before_snapshot == {"status": "active"}
+    assert revocation_audit.after_snapshot == {"status": "revoked"}
+    assert revocation_audit.evidence["source_steward_user_id"] == str(user.id)
+    assert revocation_audit.evidence["retrieval_blocked"] is True
+    assert revocation_audit.evidence["write_back_enabled"] is False
+
+    repeated_revoke = p08_client.post(
+        f"/api/v1/crm/connections/{connection.id}/revoke",
+        headers=auth(token),
+    )
+    assert repeated_revoke.status_code == 200, repeated_revoke.text
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(AuditEvent).where(
+            AuditEvent.action == "crm_connection.revoked",
+            AuditEvent.entity_id == str(connection.id),
+        )
+    ) == 1
+
+    with pytest.raises(HTTPException) as exc:
+        SyntheticCRMProviderAdapter.ingest_next_page(
+            p01_db_session, user, connection.id, mapping.id, "contacts", pages
+        )
+    assert exc.value.status_code == 409
+
+    p01_db_session.refresh(checkpoint)
+    assert checkpoint.cursor_reference == cursor_before
+    assert checkpoint.cursor_version == version_before
+    assert checkpoint.last_successful_sync_at == sync_before
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    ) == events_before
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    ) == receipts_before
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    ) == leads_before
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(Obligation).where(
+            Obligation.organization_id == organization.id
+        )
+    ) == obligations_before
+
+    event = p01_db_session.scalar(
+        select(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    )
+    assert event.processing_status == "accepted"
+
+
+def test_p08_connection_freshness_uses_controlled_clock_and_sla(
+    p08_client, p01_db_session, monkeypatch
+):
+    from datetime import timedelta
+
+    organization, team = create_scope(p01_db_session, "P08 Freshness")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-freshness", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+    connection.freshness_sla_seconds = 300
+    p01_db_session.commit()
+
+    pages = [{
+        "page_key": "freshness-page-1",
+        "next_cursor_reference": "freshness-cursor-1",
+        "records": [{
+            "external_record_id": "freshness-lead-001",
+            "source_revision": "revision-1",
+            "source_occurred_at": "2026-12-29T09:00:00Z",
+            "payload": {
+                "Id": "freshness-lead-001",
+                "Name": "Freshness Contact",
+                "Email": "freshness@example.test",
+                "Status": "new",
+                "Description": "Freshness fixture",
+            },
+        }],
+    }]
+    SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "contacts", pages
+    )
+
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id,
+            CRMCheckpoint.stream_key == "contacts",
+        )
+    )
+    successful_at = checkpoint.last_successful_sync_at
+    assert successful_at is not None
+    successful_cursor = checkpoint.cursor_reference
+    successful_version = checkpoint.cursor_version
+
+    second_page = {
+        "page_key": "freshness-page-2",
+        "next_cursor_reference": "freshness-cursor-2",
+        "records": [{
+            "external_record_id": "freshness-lead-002",
+            "source_revision": "revision-1",
+            "source_occurred_at": "2026-12-29T10:00:00Z",
+            "payload": {
+                "Id": "freshness-lead-002",
+                "Name": "Second Freshness Contact",
+                "Email": "freshness2@example.test",
+                "Status": "new",
+                "Description": "Failed retrieval fixture",
+            },
+        }],
+    }
+
+    def fail_ingestion(*args, **kwargs):
+        raise RuntimeError("synthetic retrieval interrupted before commit")
+
+    monkeypatch.setattr(P08CRMService, "ingest_page", fail_ingestion)
+    with pytest.raises(
+        RuntimeError, match="synthetic retrieval interrupted before commit"
+    ):
+        SyntheticCRMProviderAdapter.ingest_next_page(
+            p01_db_session,
+            user,
+            connection.id,
+            mapping.id,
+            "contacts",
+            [pages[0], second_page],
+        )
+
+    p01_db_session.refresh(checkpoint)
+    assert checkpoint.last_successful_sync_at == successful_at
+    assert checkpoint.cursor_reference == successful_cursor
+    assert checkpoint.cursor_version == successful_version
+
+    fresh = P08CRMService.connection_status(
+        p01_db_session, user, connection.id,
+        now=successful_at + timedelta(seconds=299),
+    )
+    assert fresh.checkpoints[0].freshness_state == "fresh"
+
+    boundary = P08CRMService.connection_status(
+        p01_db_session, user, connection.id,
+        now=successful_at + timedelta(seconds=300),
+    )
+    assert boundary.checkpoints[0].freshness_state == "fresh"
+
+    stale = P08CRMService.connection_status(
+        p01_db_session, user, connection.id,
+        now=successful_at + timedelta(seconds=301),
+    )
+    assert stale.checkpoints[0].freshness_state == "stale"
+
+    response = p08_client.get(
+        f"/api/v1/crm/connections/{connection.id}/status",
+        headers=auth(token),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["checkpoints"][0]["last_successful_sync_at"]
+
+
+
+
+def test_p08_status_and_revocation_enforce_team_scope_and_manager_role(
+    p08_client, p01_db_session
+):
+    organization, own_team = create_scope(p01_db_session, "P08 Scope Own")
+    other_team = Team(
+        organization_id=organization.id,
+        name="P08 Scope Other Team",
+    )
+    p01_db_session.add(other_team)
+    p01_db_session.flush()
+
+    manager, manager_token = create_user(
+        p01_db_session, organization, own_team, "p08-scope-manager", "manager"
+    )
+    rep, rep_token = create_user(
+        p01_db_session, organization, own_team, "p08-scope-rep", "rep"
+    )
+    other_connection = CRMConnection(
+        organization_id=organization.id,
+        team_id=other_team.id,
+        created_by_user_id=manager.id,
+        name="Other Team Synthetic Connection",
+        provider_key="simulated_test_adapter",
+        credential_reference="test-vault://scope",
+        status="active",
+    )
+    p01_db_session.add(other_connection)
+    p01_db_session.commit()
+
+    manager_headers = auth(manager_token)
+    rep_headers = auth(rep_token)
+
+    assert p08_client.get(
+        f"/api/v1/crm/connections/{other_connection.id}/status",
+        headers=manager_headers,
+    ).status_code == 404
+    assert p08_client.post(
+        f"/api/v1/crm/connections/{other_connection.id}/revoke",
+        headers=manager_headers,
+    ).status_code == 404
+
+    assert p08_client.get(
+        f"/api/v1/crm/connections/{other_connection.id}/status",
+        headers=rep_headers,
+    ).status_code == 403
+    assert p08_client.post(
+        f"/api/v1/crm/connections/{other_connection.id}/revoke",
+        headers=rep_headers,
+    ).status_code == 403
+
+    p01_db_session.refresh(other_connection)
+    assert other_connection.status == "active"
+
+
+def test_p08_manual_and_csv_intake_remain_available_after_crm_revocation(
+    p08_client, p01_db_session
+):
+    organization, team = create_scope(p01_db_session, "P08 Intake Continuity")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-intake-continuity", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, _ = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+    revoked = p08_client.post(
+        f"/api/v1/crm/connections/{connection.id}/revoke",
+        headers=auth(token),
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    headers = auth(token)
+    for intake_type, source, key, external_id in (
+        ("manual", "manual", "p08-manual-after-revoke", "manual-after-revoke-001"),
+        ("csv", "csv", "p08-csv-after-revoke", "csv-after-revoke-001"),
+    ):
+        payload = {
+            "intake_type": intake_type,
+            "idempotency_key": key,
+            "source": source,
+            "filename": "revoked-connector-independent.csv" if intake_type == "csv" else None,
+            "rows": [{
+                "source": source,
+                "external_record_id": external_id,
+                "source_revision": "revision-1",
+                "values": {
+                    "lead_id": f"P08-{intake_type.upper()}-AFTER-REVOKE",
+                    "contact_name": f"{intake_type.title()} Contact",
+                    "contact_email": f"{intake_type}@example.test",
+                    "source": source,
+                    "stage": "New",
+                    "declared_need": "Independent intake continuity",
+                    "contact_available": True,
+                    "synthetic_outreach_status": "eligible",
+                },
+            }],
+        }
+        staged = p08_client.post(
+            "/api/v1/intake-batches",
+            headers=headers,
+            json=payload,
+        )
+        assert staged.status_code == 201, staged.text
+        assert staged.json()["rows"][0]["status"] == "staged"
+
+        processed = p08_client.post(
+            f"/api/v1/intake-batches/{staged.json()['batch_id']}/process",
+            headers=headers,
+        )
+        assert processed.status_code == 200, processed.text
+        assert processed.json()["rows"][0]["status"] == "accepted"
+
+    p01_db_session.refresh(connection)
+    assert connection.status == "revoked"
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    ) == 2
+
+
+def test_p08_synthetic_adapter_does_not_restart_after_terminal_page(
+    p08_client,
+    p01_db_session,
+):
+    organization, team = create_scope(
+        p01_db_session, "P08 Synthetic Terminal Cursor"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-synthetic-terminal", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+    pages = [
+        {
+            "page_key": "terminal-page-1",
+            "next_cursor_reference": None,
+            "records": [
+                {
+                    "external_record_id": "terminal-lead-001",
+                    "source_revision": "revision-001",
+                    "source_occurred_at": "2026-12-29T10:00:00Z",
+                    "payload": {
+                        "Id": "terminal-lead-001",
+                        "Name": "Terminal Contact",
+                        "Email": "terminal@example.test",
+                        "Status": "new",
+                        "Description": "Terminal cursor test",
+                    },
+                }
+            ],
+        }
+    ]
+
+    first = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "terminal-stream", pages
+    )
+    assert first is not None
+    assert first.cursor_version == 1
+    assert first.replayed is False
+
+    second = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "terminal-stream", pages
+    )
+    assert second is None
+
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id,
+            CRMCheckpoint.stream_key == "terminal-stream",
+        )
+    )
+    assert checkpoint.cursor_version == 1
+    assert checkpoint.cursor_reference is None
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    ) == 1
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    ) == 1
 
 
 def test_p08_exact_page_replay_returns_original_receipt_without_advancing_cursor(
@@ -1570,6 +2141,117 @@ def test_p08_distinct_revisions_are_retained_for_review_without_chronology_assum
     ) == 1
 
 
+def test_p08_newer_then_older_revisions_do_not_regress_accepted_source_state(
+    p08_client,
+    p01_db_session,
+):
+    organization, team = create_scope(p01_db_session, "P08 Revision Chronology")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-revision-chronology", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+    url = f"/api/v1/crm/connections/{connection.id}/pages"
+    headers = auth(token)
+
+    def submit(revision, occurred_at, name, version, suffix):
+        return p08_client.post(
+            url,
+            headers=headers,
+            json={
+                "mapping_id": str(mapping.id),
+                "stream_key": "contacts",
+                "idempotency_key": f"chronology-{suffix}",
+                "page_key": f"chronology-page-{suffix}",
+                "expected_cursor_version": version,
+                "next_cursor_reference": f"opaque-chronology-{suffix}",
+                "records": [{
+                    "external_record_id": "chronology-contact",
+                    "source_revision": revision,
+                    "source_occurred_at": occurred_at,
+                    "payload": {
+                        "Id": "chronology-contact",
+                        "Name": name,
+                        "Email": "chronology@example.test",
+                        "Status": "new",
+                    },
+                }],
+            },
+        )
+
+    initial = submit(
+        "revision-1", "2026-12-29T09:00:00Z", "Accepted Name", 0, "initial"
+    )
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["records_inserted"] == 1
+
+    newer = submit(
+        "revision-2", "2026-12-29T11:00:00Z", "Newer Candidate", 1, "newer"
+    )
+    assert newer.status_code == 200, newer.text
+    assert newer.json()["records_conflicts"] == 1
+
+    older = submit(
+        "revision-0", "2026-12-29T08:00:00Z", "Older Candidate", 2, "older"
+    )
+    assert older.status_code == 200, older.text
+    assert older.json()["records_conflicts"] == 1
+
+    repeated_newer = submit(
+        "revision-2", "2026-12-29T11:00:00Z", "Newer Candidate", 3, "repeat"
+    )
+    assert repeated_newer.status_code == 200, repeated_newer.text
+    assert repeated_newer.json()["records_duplicates"] == 1
+    assert repeated_newer.json()["records_inserted"] == 0
+
+    lead = p01_db_session.scalar(
+        select(ScopedLead).where(
+            ScopedLead.organization_id == organization.id,
+            ScopedLead.team_id == team.id,
+            ScopedLead.lead_id == "chronology-contact",
+        )
+    )
+    assert lead is not None
+    assert lead.stage == "new"
+
+    observations = list(
+        p01_db_session.scalars(
+            select(SourceObservation).where(
+                SourceObservation.organization_id == organization.id,
+                SourceObservation.external_record_id == "chronology-contact",
+            )
+        )
+    )
+    assert len(observations) == 1
+    assert observations[0].source_revision == "revision-1"
+    assert observations[0].payload_snapshot["contact_name"] == "Accepted Name"
+
+    events = list(
+        p01_db_session.scalars(
+            select(CRMSourceEvent)
+            .where(
+                CRMSourceEvent.organization_id == organization.id,
+                CRMSourceEvent.external_record_id == "chronology-contact",
+            )
+            .order_by(CRMSourceEvent.received_at)
+        )
+    )
+    assert len(events) == 3
+    assert events[0].source_revision == "revision-1"
+    assert events[0].processing_status == "accepted"
+    assert events[1].source_revision == "revision-2"
+    assert events[1].processing_status == "needs_review"
+    assert events[2].source_revision == "revision-0"
+    assert events[2].processing_status == "needs_review"
+    assert all(
+        event.review_reason == "existing_identity_revision_review"
+        for event in events[1:]
+    )
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -1826,3 +2508,552 @@ def test_p08_changed_payload_same_revision_within_page_is_conflicted(
             SourceObservation.organization_id == organization.id
         )
     ) == 0
+
+
+def test_p08_interrupted_page_rolls_back_and_identical_retry_commits_once(
+    p08_client,
+    p01_db_session,
+    monkeypatch,
+):
+    organization, team = create_scope(p01_db_session, "P08 Interrupted Page")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-interrupted-page", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client,
+        p01_db_session,
+        organization,
+        team,
+        user,
+        token,
+    )
+
+    page = {
+        "mapping_id": str(mapping.id),
+        "stream_key": "contacts",
+        "idempotency_key": "interrupted-page-1",
+        "page_key": "interrupted-page-key-1",
+        "expected_cursor_version": 0,
+        "next_cursor_reference": "interrupted-cursor-1",
+        "records": [
+            {
+                "external_record_id": "interrupted-lead-001",
+                "source_revision": "revision-001",
+                "source_occurred_at": "2026-12-29T10:00:00Z",
+                "payload": {
+                    "Id": "interrupted-lead-001",
+                    "Name": "Interrupted Contact",
+                    "Email": "interrupted@example.test",
+                    "Status": "new",
+                    "Description": "Interrupted import retry",
+                },
+            }
+        ],
+    }
+
+    session_type = type(p01_db_session)
+    original_commit = session_type.commit
+    commit_attempts = {"count": 0}
+
+    def fail_first_commit(session):
+        commit_attempts["count"] += 1
+        if commit_attempts["count"] == 1:
+            raise RuntimeError("simulated interruption before database commit")
+        return original_commit(session)
+
+    monkeypatch.setattr(session_type, "commit", fail_first_commit)
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        p08_client.post(
+            f"/api/v1/crm/connections/{connection.id}/pages",
+            headers=auth(token),
+            json=page,
+        )
+
+    monkeypatch.setattr(session_type, "commit", original_commit)
+
+    for model in (
+        CRMImportRun,
+        CRMPageReceipt,
+        CRMSourceEvent,
+        CRMCheckpoint,
+        ScopedLead,
+        SourceObservation,
+        Obligation,
+        WorkflowJob,
+    ):
+        assert p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        ) == 0, model.__name__
+
+    retry = p08_client.post(
+        f"/api/v1/crm/connections/{connection.id}/pages",
+        headers=auth(token),
+        json=page,
+    )
+
+    assert retry.status_code == 200, retry.text
+    retry_body = retry.json()
+    assert retry_body["replayed"] is False
+    assert retry_body["cursor_version"] == 1
+    assert retry_body["records_inserted"] == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMImportRun).where(
+            CRMImportRun.organization_id == organization.id
+        )
+    ) == 1
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.organization_id == organization.id
+        )
+    ) == 1
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.organization_id == organization.id
+        )
+    ) == 1
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.organization_id == organization.id
+        )
+    )
+    assert checkpoint.cursor_version == 1
+    assert checkpoint.cursor_reference == "interrupted-cursor-1"
+
+
+def test_p08_committed_page_with_lost_response_recovers_original_receipt(
+    p08_client,
+    p01_db_session,
+    monkeypatch,
+):
+    organization, team = create_scope(p01_db_session, "P08 Lost Response")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-lost-response", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client,
+        p01_db_session,
+        organization,
+        team,
+        user,
+        token,
+    )
+
+    url = f"/api/v1/crm/connections/{connection.id}/pages"
+    headers = auth(token)
+    payload = {
+        "mapping_id": str(mapping.id),
+        "stream_key": "contacts",
+        "idempotency_key": "lost-response-page-1",
+        "page_key": "lost-response-page-key-1",
+        "expected_cursor_version": 0,
+        "next_cursor_reference": "lost-response-cursor-1",
+        "records": [
+            {
+                "external_record_id": "lost-response-lead-001",
+                "source_revision": "revision-001",
+                "source_occurred_at": "2026-12-29T10:00:00Z",
+                "payload": {
+                    "Id": "lost-response-lead-001",
+                    "Name": "Lost Response Contact",
+                    "Email": "lost-response@example.test",
+                    "Status": "new",
+                    "Description": "Commit succeeded but response was lost",
+                },
+            }
+        ],
+    }
+
+    original_ingest_page = P08CRMService.ingest_page
+    simulated_response_loss = {"pending": True}
+
+    def commit_then_lose_response(db, current_user, connection_id, request):
+        result = original_ingest_page(db, current_user, connection_id, request)
+        if simulated_response_loss["pending"]:
+            simulated_response_loss["pending"] = False
+            raise RuntimeError("simulated response loss after commit")
+        return result
+
+    monkeypatch.setattr(
+        P08CRMService,
+        "ingest_page",
+        staticmethod(commit_then_lose_response),
+    )
+
+    with pytest.raises(RuntimeError, match="response loss after commit"):
+        p08_client.post(url, headers=headers, json=payload)
+
+    monkeypatch.setattr(
+        P08CRMService,
+        "ingest_page",
+        staticmethod(original_ingest_page),
+    )
+
+    receipt_before_retry = p01_db_session.scalar(
+        select(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    )
+    assert receipt_before_retry is not None
+    receipt_id = receipt_before_retry.id
+    run_id = receipt_before_retry.import_run_id
+
+    downstream_models = (ScopedLead, SourceObservation, Obligation, WorkflowJob)
+    counts_before_retry = tuple(
+        p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        )
+        for model in downstream_models
+    )
+
+    checkpoint_before_retry = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id
+        )
+    )
+    assert checkpoint_before_retry.cursor_version == 1
+    assert checkpoint_before_retry.cursor_reference == "lost-response-cursor-1"
+
+    retry = p08_client.post(url, headers=headers, json=payload)
+    assert retry.status_code == 200, retry.text
+
+    body = retry.json()
+    assert body["replayed"] is True
+    assert body["status"] == "replayed"
+    assert body["page_receipt_id"] == str(receipt_id)
+    assert body["import_run_id"] == str(run_id)
+    assert body["cursor_version"] == 1
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMImportRun).where(
+            CRMImportRun.connection_id == connection.id
+        )
+    ) == 1
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMPageReceipt).where(
+            CRMPageReceipt.connection_id == connection.id
+        )
+    ) == 1
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMSourceEvent).where(
+            CRMSourceEvent.connection_id == connection.id
+        )
+    ) == 1
+
+    counts_after_retry = tuple(
+        p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        )
+        for model in downstream_models
+    )
+    assert counts_after_retry == counts_before_retry
+
+    checkpoint_after_retry = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id
+        )
+    )
+    assert checkpoint_after_retry.cursor_version == 1
+    assert checkpoint_after_retry.cursor_reference == "lost-response-cursor-1"
+
+
+def test_p08_eligible_crm_lead_replay_preserves_initial_obligation(
+    p08_client,
+    p01_db_session,
+    monkeypatch,
+):
+    from app.services.eligibility_service import EligibilityResult
+
+    organization, team = create_scope(p01_db_session, "P08 Eligible Replay")
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-eligible-replay", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client,
+        p01_db_session,
+        organization,
+        team,
+        user,
+        token,
+    )
+
+    # Test-only trusted eligibility decision at the shared intake boundary.
+    # No eligibility fields are added to the CRM provider payload or mapping.
+    monkeypatch.setattr(
+        "app.services.intake_processing_service.evaluate_eligibility",
+        lambda **kwargs: EligibilityResult(eligible=True, reason_codes=()),
+    )
+
+    url = f"/api/v1/crm/connections/{connection.id}/pages"
+    headers = auth(token)
+    payload = {
+        "mapping_id": str(mapping.id),
+        "stream_key": "contacts",
+        "idempotency_key": "eligible-replay-1",
+        "page_key": "eligible-replay-page-1",
+        "expected_cursor_version": 0,
+        "next_cursor_reference": "eligible-replay-cursor-1",
+        "records": [
+            {
+                "external_record_id": "eligible-crm-lead-001",
+                "source_revision": "revision-001",
+                "source_occurred_at": "2026-12-29T10:00:00Z",
+                "payload": {
+                    "Id": "eligible-crm-lead-001",
+                    "Name": "Eligible CRM Contact",
+                    "Email": "eligible@example.test",
+                    "Status": "new",
+                    "Description": "Eligible synthetic fixture",
+                },
+            }
+        ],
+    }
+
+    first = p08_client.post(url, headers=headers, json=payload)
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["replayed"] is False
+    assert first_body["records_inserted"] == 1
+
+    lead = p01_db_session.scalar(
+        select(ScopedLead).where(
+            ScopedLead.organization_id == organization.id,
+            ScopedLead.source_record_key.is_not(None),
+        )
+    )
+    assert lead is not None
+    assert lead.lead_id == "eligible-crm-lead-001"
+
+    observation = p01_db_session.scalar(
+        select(SourceObservation).where(
+            SourceObservation.organization_id == organization.id,
+            SourceObservation.external_record_id == "eligible-crm-lead-001",
+        )
+    )
+    assert observation is not None
+
+    obligation = p01_db_session.scalar(
+        select(Obligation).where(
+            Obligation.organization_id == organization.id,
+            Obligation.lead_id == lead.id,
+            Obligation.kind == "initial",
+        )
+    )
+    assert obligation is not None
+
+    job = p01_db_session.scalar(
+        select(WorkflowJob).where(
+            WorkflowJob.organization_id == organization.id,
+            WorkflowJob.payload["lead_id"].as_string() == lead.lead_id,
+        )
+    )
+    assert job is not None
+    assert job.payload["initial_obligation_id"] == str(obligation.id)
+
+    original_state = {
+        "lead_id": lead.id,
+        "business_lead_id": lead.lead_id,
+        "source_record_key": lead.source_record_key,
+        "observation_id": observation.id,
+        "job_id": job.id,
+        "obligation_id": obligation.id,
+        "deadline": obligation.due_at,
+        "obligation_count": p01_db_session.scalar(
+            select(func.count()).select_from(Obligation).where(
+                Obligation.organization_id == organization.id
+            )
+        ),
+        "lead_count": p01_db_session.scalar(
+            select(func.count()).select_from(ScopedLead).where(
+                ScopedLead.organization_id == organization.id
+            )
+        ),
+        "observation_count": p01_db_session.scalar(
+            select(func.count()).select_from(SourceObservation).where(
+                SourceObservation.organization_id == organization.id
+            )
+        ),
+        "job_count": p01_db_session.scalar(
+            select(func.count()).select_from(WorkflowJob).where(
+                WorkflowJob.organization_id == organization.id
+            )
+        ),
+    }
+
+    second = p08_client.post(url, headers=headers, json=payload)
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+
+    assert second_body["replayed"] is True
+    assert second_body["page_receipt_id"] == first_body["page_receipt_id"]
+    assert second_body["import_run_id"] == first_body["import_run_id"]
+
+    lead_after = p01_db_session.get(ScopedLead, original_state["lead_id"])
+    obligation_after = p01_db_session.get(
+        Obligation, original_state["obligation_id"]
+    )
+    assert lead_after is not None
+    assert obligation_after is not None
+    assert lead_after.lead_id == original_state["business_lead_id"]
+    assert lead_after.source_record_key == original_state["source_record_key"]
+    assert obligation_after.due_at == original_state["deadline"]
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(Obligation).where(
+            Obligation.organization_id == organization.id
+        )
+    ) == original_state["obligation_count"]
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(ScopedLead).where(
+            ScopedLead.organization_id == organization.id
+        )
+    ) == original_state["lead_count"]
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(SourceObservation).where(
+            SourceObservation.organization_id == organization.id
+        )
+    ) == original_state["observation_count"]
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(WorkflowJob).where(
+            WorkflowJob.organization_id == organization.id
+        )
+    ) == original_state["job_count"]
+
+    assert p01_db_session.scalar(
+        select(Obligation.id).where(
+            Obligation.organization_id == organization.id,
+            Obligation.lead_id == lead.id,
+            Obligation.kind == "initial",
+        )
+    ) == original_state["obligation_id"]
+
+
+def test_p08_synthetic_adapter_resumes_after_interruption_between_pages(
+    p08_client, p01_db_session, monkeypatch
+):
+    organization, team = create_scope(
+        p01_db_session, "P08 Interrupted Pagination"
+    )
+    user, token = create_user(
+        p01_db_session, organization, team, "p08-interrupted-pagination", "manager"
+    )
+    p01_db_session.commit()
+
+    connection, mapping = create_p08_ingestion_fixture(
+        p08_client, p01_db_session, organization, team, user, token
+    )
+
+    pages = [
+        {
+            "page_key": "resume-page-1",
+            "next_cursor_reference": "resume-cursor-1",
+            "records": [{
+                "external_record_id": "resume-lead-001",
+                "source_revision": "revision-1",
+                "source_occurred_at": "2026-12-29T09:00:00Z",
+                "payload": {
+                    "Id": "resume-lead-001",
+                    "Name": "Resume Contact One",
+                    "Email": "resume1@example.test",
+                    "Status": "new",
+                    "Description": "First committed page",
+                },
+            }],
+        },
+        {
+            "page_key": "resume-page-2",
+            "next_cursor_reference": "resume-cursor-2",
+            "records": [{
+                "external_record_id": "resume-lead-002",
+                "source_revision": "revision-1",
+                "source_occurred_at": "2026-12-29T10:00:00Z",
+                "payload": {
+                    "Id": "resume-lead-002",
+                    "Name": "Resume Contact Two",
+                    "Email": "resume2@example.test",
+                    "Status": "new",
+                    "Description": "Second page after interruption",
+                },
+            }],
+        },
+    ]
+
+    first = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "contacts", pages
+    )
+    assert first.status == "completed"
+    assert first.cursor_version == 1
+
+    checkpoint = p01_db_session.scalar(
+        select(CRMCheckpoint).where(
+            CRMCheckpoint.connection_id == connection.id,
+            CRMCheckpoint.stream_key == "contacts",
+        )
+    )
+    assert checkpoint.cursor_reference == "resume-cursor-1"
+    assert checkpoint.cursor_version == 1
+    first_sync_at = checkpoint.last_successful_sync_at
+
+    original_ingest_page = P08CRMService.ingest_page
+
+    def fail_second_page(*args, **kwargs):
+        raise RuntimeError("simulated interruption between pages")
+
+    monkeypatch.setattr(
+        P08CRMService, "ingest_page", staticmethod(fail_second_page)
+    )
+    with pytest.raises(RuntimeError, match="interruption between pages"):
+        SyntheticCRMProviderAdapter.ingest_next_page(
+            p01_db_session, user, connection.id, mapping.id, "contacts", pages
+        )
+
+    monkeypatch.setattr(
+        P08CRMService, "ingest_page", staticmethod(original_ingest_page)
+    )
+
+    p01_db_session.refresh(checkpoint)
+    assert checkpoint.cursor_reference == "resume-cursor-1"
+    assert checkpoint.cursor_version == 1
+    assert checkpoint.last_successful_sync_at == first_sync_at
+
+    second = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "contacts", pages
+    )
+    assert second.status == "completed"
+    assert second.replayed is False
+    assert second.cursor_version == 2
+
+    exhausted = SyntheticCRMProviderAdapter.ingest_next_page(
+        p01_db_session, user, connection.id, mapping.id, "contacts", pages
+    )
+    assert exhausted is None
+
+    p01_db_session.refresh(checkpoint)
+    assert checkpoint.cursor_reference == "resume-cursor-2"
+    assert checkpoint.cursor_version == 2
+
+    for model in (CRMPageReceipt, CRMSourceEvent, ScopedLead):
+        assert p01_db_session.scalar(
+            select(func.count()).select_from(model).where(
+                model.organization_id == organization.id
+            )
+        ) == 2, model.__name__
+
+    assert p01_db_session.scalar(
+        select(func.count()).select_from(CRMImportRun).where(
+            CRMImportRun.organization_id == organization.id
+        )
+    ) == 2

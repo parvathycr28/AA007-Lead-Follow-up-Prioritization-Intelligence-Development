@@ -9,6 +9,7 @@ from app.models.p08_api import (
     P08ConnectionCreateRequest,
     P08ConnectionListResponse,
     P08ConnectionResponse,
+    P08ConnectionStatusResponse,
     P08FieldMappingCreateRequest,
     P08FieldMappingListResponse,
     P08FieldMappingResponse,
@@ -49,6 +50,30 @@ def list_connections(
     user: AppUser = Depends(get_current_user),
 ):
     return P08CRMService.list_connections(db, user)
+
+@router.get(
+    "/connections/{connection_id}/status",
+    response_model=P08ConnectionStatusResponse,
+)
+def connection_status(
+    connection_id: UUID,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    return P08CRMService.connection_status(db, user, connection_id)
+
+
+@router.post(
+    "/connections/{connection_id}/revoke",
+    response_model=P08ConnectionResponse,
+)
+def revoke_connection(
+    connection_id: UUID,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(get_current_user),
+):
+    return P08CRMService.revoke_connection(db, user, connection_id)
+
 
 @router.post(
     "/connections/{connection_id}/mappings",
