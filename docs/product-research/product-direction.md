@@ -1,7 +1,7 @@
 # APEX Product Direction — P08.1 Research Recommendation
 
 **Date:** 2027-01-02
-**Status:** FORMALLY ACCEPTED BY PRODUCT OWNER — P08.1 PRODUCT DIRECTION
+**Status:** PRODUCT-OWNER RESEARCH DIRECTION RECORDED; INDEPENDENT REVIEW ACCEPTED IT AS A RESEARCH DIRECTION ON 2027-01-02; CUSTOMER VALIDATION AND P08.1 PHASE CLOSURE PENDING
 **Scope:** Product research and concept only; no application implementation authorized
 
 ## 1. Product positioning
@@ -156,7 +156,7 @@ See [`customer-validation-queue.md`](customer-validation-queue.md).
 
 ## 10. Recommendation
 
-Proceed with the six-workspace concept as the product-owner-accepted P08.1 research baseline, subject to customer validation. Preserve the deterministic and human-governed identity of APEX. Do not progress to P08.2 implementation or P09 without separate authorization and P08.1 acceptance.
+The product owner independently selected the six-workspace concept as the preferred P08.1 research direction. The independent reviewer subsequently accepted this direction as research guidance, not as a customer-approved requirement or implementation specification. Preserve the deterministic and human-governed identity of APEX. Customer validation remains open. P08.2 is not mandatory and is not authorized; P09 remains held pending P08.1 closure and separate authorization.
 
 ### LeadSquared — Lead Funnel Observation (2027-01-02)
 

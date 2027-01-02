@@ -252,7 +252,7 @@ Additional representative, manager, intake, explanation/audit, and reporting scr
 | P08 | PASS WITH ACCEPTED LIMITATIONS — CLOSED | Retain P08-G01–G04 and live-provider qualification restrictions |
 | P08.1 | AUTHORIZED — PRODUCT RESEARCH, UX BASELINE, INDEPENDENT PRODUCT OWNERSHIP | Research, document, prototype, reconcile evidence, and prepare review artifacts |
 | P08.2 | NOT AUTHORIZED | No application implementation or source changes |
-| P09 | HELD | No progression before P08.1 review and acceptance and separate authorization |
+| P09 | HELD | No progression before formal P08.1 phase closure and separate authorization |
 | P10 | NOT AUTHORIZED | Future operating-readiness phase; requires an approved capacity envelope and observed backup/restore results |
 | P11 | NOT AUTHORIZED | Future second-profile qualification; requires independent approvals, explicit scope boundaries, and evidence handoff |
 | Live CRM production activation | NOT AUTHORIZED | No production connection, customer data, write-back, or external lead contact |
@@ -261,19 +261,20 @@ The P08 reviewer did not independently rerun full tests/migrations, recalculate 
 
 The P08.1 runtime checks above are separate developer inspection evidence. They do not change the P08 reviewer disposition or close accepted limitations.
 
-### 4.1 Formal product-owner decision
+### 4.1 Product-owner research-direction decision
 
-- **Decision:** ACCEPTED — P08.1 product direction.
+- **Decision:** The product owner independently selected and recorded the five recommendations below as the preferred P08.1 research direction.
 - **Decision date:** 2027-01-02.
-- **Decision authority:** Product owner, explicitly confirmed in the project conversation.
-- **Accepted scope:**
+- **Decision authority:** Product owner, explicitly confirmed in the project conversation. This records the product owner's own research judgment; it is not Product Lead approval, customer validation, or formal phase acceptance.
+- **Subsequent independent review:** FDE Product and Engineering Review, dated 2027-01-02, accepted the direction as a research direction. This reviewer disposition does not convert the recommendations into customer-approved requirements or authorize implementation.
+- **Selected research direction:**
   1. CRM-independent APEX positioning as a Lead Intelligence and Follow-up Prioritization Platform.
   2. Deterministic prioritization and human-governed ownership.
   3. The six-workspace concept.
   4. The professional light visual baseline.
   5. The proposed competitor-inspired Adopt / Adapt / Reject recommendations.
-- **Accepted limitations:** Customer validation, operating policies, provider qualification, and unresolved requirements remain open.
-- **Authorization boundary:** This decision accepts product direction only. It does not authorize P08.2 implementation, P09 progression, CRM integration, production activation, live customer data, write-back, or external lead contact.
+- **Open limitations:** Customer validation, operating policies, provider qualification, and unresolved requirements remain open.
+- **Authorization boundary:** This decision records preferred research direction only. It does not authorize P08.2 implementation, P09 progression, CRM integration, production activation, live customer data, write-back, or external lead contact.
 - **Phase disposition:** P08.1 remains in progress pending its other completion-review requirements and a separate phase-level closure decision.
 
 ### 4.2 P08 closure and P08.1 phase authorization — 2026-12-30
@@ -287,11 +288,11 @@ The P08.1 runtime checks above are separate developer inspection evidence. They 
 - **Named feeder:** `APEX_P08_1_Human_Led_Product_Research_RealRails_v1.3.8.zip`.
 - **Authorized P08.1 activities:** Research, assessment, design preparation, and standalone non-functional prototypes.
 - **Prohibited without separate authorization:** Accepted application-source changes, frontend implementation/redesign, backend or architectural changes, API/schema/security/business-rule changes, additional CRM features, live customer integrations, and production deployment.
-- **Sequence:** P08 CLOSED → P08.1 → independent review and acceptance → P09. P09 must not commence before P08.1 is independently reviewed and accepted.
+- **Sequence:** P08 CLOSED → P08.1 → independent research-direction review → formal P08.1 phase closure → P09, subject to separate authorization. P09 must not commence before formal P08.1 closure and separate authorization.
 - **P08.2:** No mandatory P08.2 phase; the supplied clarification explicitly supersedes possible P08.2 references in Discussion #13 or its feeder.
 - **Continuing restrictions:** No real customer data, unapproved live CRM connection, CRM write-back, unauthorized external lead contact, automatic external business activities, or customer production activation.
 - **Verification limitation:** The user reports that GitHub Discussions is disabled under repository Features and the Discussion #13 URL returns 404. The supplied full text is retained as user-supplied evidence of the authorization communicated to the user, but the original GitHub post, author identity, and publication record have not been independently authenticated. The named feeder ZIP has been received and its contents inspected; this does not independently authenticate its publication history or approval.
-- **Governance consequence:** P08.1 is evidenced as authorized. This authorization is not P08.1 completion acceptance, does not close its remaining deliverables, and does not authorize P09. The 2027-01-02 product-direction acceptance in Section 4.1 remains a separate decision.
+- **Governance consequence:** P08.1 is evidenced as authorized by the user-supplied record. This authorization is not P08.1 completion acceptance, does not close its remaining deliverables, and does not authorize P09. The product-owner research-direction decision and subsequent independent reviewer disposition are recorded separately in Sections 4.1 and 4.4.
 
 ### 4.3 Sanitized accepted P08 source archive — 2027-01-02
 
@@ -310,19 +311,59 @@ The P08.1 runtime checks above are separate developer inspection evidence. They 
 - **Scope interpretation:** This is a sanitized source snapshot of the accepted P08 commit, not a new application build, a source modification, a P08.1 implementation, or authorization for P08.2/P09, live CRM activation, or production deployment.
 - **Reproducibility note:** The ZIP entries use sorted paths and fixed timestamps. The archive hash identifies this exact generated ZIP; a regenerated archive should be independently hashed and compared rather than assumed to have the same digest.
 
+### 4.4 Independent P08.1 review — 2027-01-02
+
+- **Reviewer:** FDE Product and Engineering Review.
+- **Review date:** 2027-01-02.
+- **Review references supplied:** Research branch `p08.1/research-handoff-2027-01-02`; submitted commit `f88ba1967d900a007694e2a68b5c35da5e824813`; accepted P08 baseline `ae0ca8f7de9a7ffbae7256c32419e5332af57cd4`.
+- **Review disposition:** Substantial research progress acknowledged; product positioning accepted as a research direction; Adopt / Adapt / Reject recommendations substantially aligned; six screen contracts accepted as draft research guidance; preservation of application source and research-only scope verified.
+- **Repository comparison reported by reviewer:** 30 changed files; one additional research commit; no divergence from the accepted P08 baseline; no application runtime source changes.
+- **Formal phase status:** P08.1 closure remains PENDING final documentation and evidence review. The reviewer stated that no additional software development or restart of research is required.
+- **P08.2 clarification:** P08.2 is not mandatory. Earlier possible P08.2 references are superseded. P09 remains subject to P08.1 closure and separate authorization.
+- **Continuing boundaries:** No unauthorized application-source changes, frontend implementation, backend/API/schema/business-rule changes, CRM integration, live customer data, CRM write-back, unapproved external lead contact, or production activation. Provider qualification remains open. Prototype visuals are presentation guidance, not an engineering specification.
+- **Research classification:** Activity/outcome, target/actual, configurable queues, CRM activity, KPI drill-down, exception presentation, and evidence-visibility observations remain research observations, proposals, or customer-validation questions unless separately approved. A prototype omission does not establish an application capability gap.
+- **G01 governance access check:** The reviewer-specified repository is `FDE-Projects-Infocreon/APEX-Enterprise-Lead-Response-Follow-up-Operations`; supplied repository URL: `https://github.com/FDE-Projects-Infocreon/APEX-Enterprise-Lead-Response-Follow-up-Operations`. Local `git ls-remote` returned no `HEAD` output. The supplied Discussion #13 URL returned HTTP 404. Authenticated verification could not be attempted because GitHub CLI (`gh`) is not installed. These results do not establish that the repository or discussion does not exist; private access, renamed resources, or other access restrictions remain possible.
+- **G01 consequence:** Retain the reviewer-supplied repository and Discussion #13 references as unverified governance references. Do not substitute the previously inspected related repository or claim that the governing revision or discussion publication was independently verified.
+- **Evidence boundary:** This record transcribes the independent review disposition supplied in the project conversation. It does not claim that the original review message, reviewer identity, or private governance resources were independently authenticated through GitHub.
+
+## 4.5 Final independent-review handoff tracker — G01–G08
+
+**Recorded:** 2027-01-02
+**Overall status:** PARTIALLY COMPLETE — final evidence handoff and formal P08.1 closure remain pending.
+
+| ID | Required handoff item | Current evidence and disposition | Remaining action | Status |
+|---|---|---|---|---|
+| G01 | Reconcile authoritative governance repository, Sets 01–04, decision rights, and Discussion #13. | Reviewer-specified repository and Discussion #13 references are recorded in Section 4.4. `git ls-remote` returned no HEAD; Discussion #13 returned HTTP 404; authenticated access was not tested because `gh` is unavailable. | Obtain an authoritative accessible governance reference or written confirmation of the applicable governing revision, decision owners, and closure authority. Do not substitute the previously inspected related repository. | PARTIAL — ACCESS UNVERIFIED |
+| G02 | Consolidate personal examination of the existing application and representative user journeys. | Accepted P08 source identity, runtime checks, V01-01–V01-12 evidence, OCR records, and reported journey outcomes are documented. Full visual review remains incomplete for V01-01–V01-05 and V01-07–V01-12. | Consolidate the personally examined journeys, observed outcomes, screenshot references, and explicit NOT_RUN/NOT_VERIFIED limitations into one reviewable record. | PARTIAL — CONSOLIDATION AND VISUAL REVIEW OPEN |
+| G03 | Consolidate commercial product research, firsthand visual references, and personal observations. | Bounded desk research covers LeadSquared, HubSpot Sales Hub, and Zoho CRM. User-reported HubSpot walkthrough observations and vendor documentation are distinguished. Comprehensive live-product testing is not claimed. | Ensure the handoff contains accessible visual references and clearly attributed personal observations where available; retain desk-research and unverified observations as such. Do not invent live-product examination. | PARTIAL — EVIDENCE CONSOLIDATION OPEN |
+| G04 | Record independent product-owner reasoning, selected direction, and decision authority. | Product-owner research-direction decision is recorded in Section 4.1. Independent reviewer disposition is recorded separately in Section 4.4. The reviewer accepted the direction as research guidance, not customer approval or implementation authorization. | Preserve this distinction in the final handoff; no additional product-direction decision is implied. | COMPLETE — RESEARCH DECISION RECORDED |
+| G05 | Provide both prototype concepts, rendered previews, and visual-baseline evidence. | Both recovered HTML artifacts, hashes, comparative selection, and source-level inspection are recorded in `prototype-handoff.md`. The product owner's desktop review of the preferred original and manual six-workspace responsive-navigation verification of a separate review copy are also recorded, including the review-copy hash and size. | Make both concepts and the preferred candidate's rendered desktop and narrower-viewport previews, including the responsive-review copy, accessible to the reviewer; complete and record any remaining rendered visual review. | PARTIAL — RENDERED EVIDENCE OPEN |
+| G06 | Provide a personal walkthrough recording or an agreed accessible live equivalent. | The six-workspace product-owner walkthrough recording is located at `C:\\Users\\ACER\\Pictures\\APEX_P08_1_Product_Owner_Six_Workspace_Walkthrough_2027-01-02.mp4` (544,188,168 bytes; approximately 519 MiB). MP4 metadata duration is 493.467 seconds (00:08:13.47). The product owner confirmed local playback. A Google Drive reviewer link was supplied: https://drive.google.com/file/d/1ipf2t6vxhii0wp5iA-8ifZ64N_pfmuN7/view?usp=sharing. The product owner tested the supplied Drive link while signed into a separate Gmail account; the video opened and played successfully. Access is verified for that tested account; anonymous access and access from every possible reviewer account have not been tested. | Retain the recording, supplied link, and successful separate-account playback test as handoff evidence. | COMPLETE — REVIEWER LINK ACCESS VERIFIED |
+| G07 | Provide a fresh code-only Repomix from the accepted P08 source, with checksum and manifest. | Generated from accepted P08 commit `ae0ca8f7de9a7ffbae7256c32419e5332af57cd4` using Repomix 1.19.0. XML: `C:\\Users\\ACER\\Documents\\AA007_P08_1_Accepted_P08_Code_Only_ae0ca8f7.xml` (1,129,085 bytes); SHA-256 `a0b4b82d72a832f5cf618a209581d5716743c78c7d2760812870a4171df721be`. Sidecar: `AA007_P08_1_Accepted_P08_Code_Only_ae0ca8f7.xml.sha256`; manifest: `AA007_P08_1_Accepted_P08_Code_Only_ae0ca8f7_manifest.txt`. The 225-file staging inventory exactly matched the accepted commit's tracked paths; the XML contains 171 unique textual entries, with no unexpected, excluded, or duplicate paths. SHA-256 verification and XML/path validation passed. `frontend/src/assets/hero.png` was skipped as a binary asset and is explicitly disclosed in the manifest. | Preserve the archive, sidecar, and manifest as handoff evidence; do not add research documents or generated evidence to the code-only archive. | COMPLETE — VERIFIED |
+| G08 | Classify research scope and distinguish proposals from approved requirements. | Final cross-document inspection reconciled the evidence map, six screen contracts, product direction, customer-validation queue, README, and prototype handoff. Product-owner research direction, independent reviewer research-direction disposition, accepted P08 baseline, customer-validation questions, prototype limitations, and formal phase-closure status are distinguished. No prototype omission is presented as a verified application defect, and no research proposal is represented as a customer-approved requirement. | Preserve these distinctions in subsequent handoff revisions; reopen G08 if a material scope or approval claim changes. | COMPLETE — SCOPE CLASSIFICATION AND CROSS-DOCUMENT RECONCILIATION VERIFIED |
+
+### G01–G08 closure rule
+
+- A tracker item may be marked COMPLETE only when its stated evidence is accessible and verified, or when the reviewer explicitly accepts a documented limitation.
+- An unavailable private governance resource must remain ACCESS UNVERIFIED; it must not be represented as nonexistent.
+- A reported filename is not proof that a recording or artifact is accessible.
+- The sanitized source ZIP and research-document Repomix remain separate artifacts; only the independently verified fresh code-only archive, checksum, and manifest satisfy G07.
+- Completion of G01–G08 evidence preparation does not itself constitute formal P08.1 phase closure.
+- No application-source modification, implementation, P08.2, or P09 authorization is granted by this tracker.
+
 ## 5. Governance-source limitation
 
 A Product Bible review copy (Set 01, v0.1.0, dated 2026-11-23) was identified in uploaded Library materials. It is marked for review and identifies its starting point as the separate repository `AA007-Lead-Follow-up-Prioritization-Intelligence` at source revision `027802146ee21690e005e64030cd33a4043a2d5a`. This differs from the current Development repository and accepted P08 baseline (`ae0ca8f7de9a7ffbae7256c32419e5332af57cd4`). Its authority and applicability are not verified.
 
 The full P08 closure/P08.1 authorization text supplied on 2027-01-02 establishes the communicated authorization and engineering boundary for P08.1; see Section 4.2.
 
-The FDE Adaptive Phase Execution & Approval Guide v1.1 (22 November 2026), recovered from uploaded Library materials, states a generic governance model: the published phase post governs; the designated project lead/owner or formally delegated reviewer must explicitly approve a proposed execution-plan deviation; and only the designated reviewer approves formal phase closure and progression. The guide is a reusable team companion and does not identify the P08.1 reviewer or prove that this guide was adopted as the P08.1-specific approval and closure procedure. Accordingly, it informs the proposed role model but does not resolve the missing P08.1 decision-owner identities, governing Sets 01–04 revision, or independent-review workflow. The named feeder ZIP, `APEX_P08_1_Human_Led_Product_Research_RealRails_v1.3.8.zip`, has been received and its contents inspected. The original Discussion #13 page is inaccessible because Discussions is disabled in repository Features, and the supplied text has not been independently authenticated against the original GitHub post. The owner-approved governing revision of Sets 01–04, canonical product decision log, and detailed P08.1 independent-review/closure workflow remain unverified.
+The FDE Adaptive Phase Execution & Approval Guide v1.1 (22 November 2026), recovered from uploaded Library materials, states a generic governance model: the published phase post governs; the designated project lead/owner or formally delegated reviewer must explicitly approve a proposed execution-plan deviation; and only the designated reviewer approves formal phase closure and progression. The guide is a reusable team companion and does not establish that its generic approval and closure procedure was adopted for P08.1. The independent review supplied on 2027-01-02 is recorded in Section 4.4 under the reviewer label **FDE Product and Engineering Review**. Its recorded disposition accepts the product direction as research guidance and the six screen contracts as draft research guidance; it also confirms that no additional software development or restart of research is required. This records that an independent review was reported as completed, but does not independently authenticate the reviewer's identity or establish that the reviewer was formally designated or delegated phase-closure authority under the governing Sets 01–04. The reviewer-specified repository `FDE-Projects-Infocreon/APEX-Enterprise-Lead-Response-Follow-up-Operations` returned no HEAD line from the recorded `git ls-remote` check, and the Discussion #13 URL returned HTTP 404; authenticated access was not tested because `gh` was unavailable. These results do not establish that the private repository or discussion does not exist. Accordingly, the owner-approved governing Sets 01–04 revision, canonical product decision log, formally designated P08.1 closure authority, and applicable formal phase-closure procedure remain unverified. Formal P08.1 closure therefore remains pending; this limitation does not negate the recorded independent review or reverse the P08.1 authorization in Section 4.2.
 
 A separate inspection of the related repository `AA007-Lead-Follow-up-Prioritization-Intelligence` on 2027-01-02 found branch `main` at HEAD `271dcf1031fd9230f334e9e59fbc0f524e2846b0`. Its only documentation file is `docs/architecture.md`; no Sets 01–04, product decision log, approval record, or phase-governance document was found. Its README describes deterministic application decision authority, not P08.1 approval or closure ownership. The repository had an untracked `backups/` directory, which was left untouched. This inspection does not establish the authoritative Sets 01–04 revision or identify the P08.1 independent reviewer.
 
 The application repository was confirmed by the user as the intended location for the new Customer Validation Queue. That confirmation does not establish that the queue is an existing governance-owned register or that its contents have been approved.
 
-The queue and research documents remain working P08.1 artifacts. P08.1 itself is authorized, and the recovered feeder requirements have been inspected and are being reconciled. Decision ownership details, the authority of the governing Sets 01–04 revision, remaining validation requirements, and the independent closure workflow still require reconciliation. This limitation does not reverse the authorization in Section 4.2 or the separate product-direction acceptance recorded in Section 4.1.
+The queue and research documents remain working P08.1 artifacts. P08.1 itself is authorized, and the independent research-direction review is recorded in Section 4.4. The reviewer reported that no additional software development or restart of research is required. Formal phase closure remains pending final documentation and evidence review. The owner-approved Sets 01–04 revision, formal closure authority, and applicable P08.1 closure procedure remain unverified as described above and in G01. Customer validation and the remaining G01–G08 evidence actions also remain open. This limitation does not reverse the authorization in Section 4.2 or the product-direction decision recorded in Section 4.1.
 
 ## 6. P08.1 completion review checklist
 
@@ -343,25 +384,27 @@ The queue and research documents remain working P08.1 artifacts. P08.1 itself is
 - [x] Complete recorded visual review of V01-06 authenticated representative workspace.
 - [ ] Complete full visual review of V01-01 through V01-05 and V01-07 through V01-12.
 - [x] Capture and OCR-inspect additional HOT scenario business evidence, reviewer context, audit trail, and agent outputs (V01-09 through V01-12); full visual review remains pending.
-- [x] Obtain product-owner review and formal acceptance of product positioning, deterministic/human-governed principles, six-workspace concept, visual baseline, and Adopt/Adapt/Reject recommendations (2027-01-02; decision recorded in Section 4.1).
+- [x] Record the product owner's independent product-direction decision (2027-01-02; Section 4.1); the independent reviewer subsequently accepted it as research direction, not as customer approval or implementation authorization (Section 4.4).
 - [x] Obtain and inspect the named P08.1 feeder ZIP; reconcile its requirements against the supplied 2026-12-30 authorization.
-- [ ] Verify the owner-approved governing Sets 01–04 revision, reconcile decision ownership details, and confirm the independent P08.1 review/closure workflow; original Discussion #13 page inaccessible (Discussions disabled).
+- [x] Record the independent P08.1 research-direction review and its stated disposition (Section 4.4); formal phase-closure authority and procedure remain unverified.
+- [ ] Verify the owner-approved governing Sets 01–04 revision and formal P08.1 closure authority/procedure using an authoritative governance reference; retain Discussion #13 access as unverified (G01).
 - [x] Reconcile open questions against the six screen contracts; document proposed accountable/supporting roles and minimum closure evidence. Named decision-makers and customer validation remain open in CV-01–CV-18.
-- [x] Consolidate bounded competitor desk research for LeadSquared, HubSpot Sales Hub, and Zoho CRM; classify vendor sources and product-owner-reported observations; record Adopt / Adapt / Reject recommendations and product-owner acceptance (2027-01-02). Independent live-product testing and customer validation were not performed and are not claimed.
-- [x] Capture the product-owner six-workspace walkthrough and record actual outcomes; recording duration remains unverified.
+- [x] Consolidate bounded competitor desk research for LeadSquared, HubSpot Sales Hub, and Zoho CRM; classify vendor sources and product-owner-reported observations; record Adopt / Adapt / Reject recommendations and the product owner's selection of the preferred research direction (2027-01-02). Independent live-product testing and customer validation were not performed and are not claimed.
+- [x] Conduct the product-owner six-workspace walkthrough; locate the MP4, verify its metadata duration, and record product-owner-confirmed local playback. The supplied Drive link was successfully opened and played from a separate Gmail account; G06 reviewer-link access verified.
 - [x] Compare the two recovered standalone prototype alternatives, record the product owner's preferred candidate, complete source-level inspection, and add the six-workspace screen-to-evidence traceability appendix.
 - [ ] Complete remaining rendered visual review of the preferred prototype and reconcile any material findings with the screen contracts.
-- [x] Generate and verify fresh sanitized code-only P08 evidence archive and SHA256 (173 files; hash and provenance recorded in Section 4.3).
-- [x] Reconcile outgoing P08.1 evidence artifacts: 12 screenshot hashes and 11 OCR hashes verified against files; V01-06 OCR exception documented; working-tree inspection found no application-source changes or untracked files outside `docs/product-research/`.
+- [x] Generate and verify the sanitized 173-file accepted-P08 source archive and SHA256 (Section 4.3); retain it as a separate source-snapshot artifact.
+- [x] Generate the fresh code-only Repomix from accepted P08 commit `ae0ca8f7de9a7ffbae7256c32419e5332af57cd4`; verify its 171 XML paths, 225-path staging inventory, SHA-256 sidecar, and manifest (G07).
+- [x] Reconcile outgoing P08.1 evidence artifacts: 12 screenshot hashes and 11 OCR hashes verified against files; V01-06 OCR exception documented. The research handoff working tree contains only the three documented research-file modifications; the accepted application checkout has no tracked source modifications and retains three pre-existing untracked files (`frontend/src/IntakePanel.tsx.backup`, `repomix-p02-fresh.xml`, and `repomix-p02-fresh.xml.sha256`), left untouched.
 - [x] Review all P08.1 artifacts together and record an explicit working disposition: prepared for independent review; not formally accepted or closed (Section 8).
 
 ## 7. Closure condition
 
-P08.1 must not be described as formally accepted or fully closed merely because these working documents exist.
+P08.1 must not be described as formally accepted or fully closed merely because the research-direction review has occurred or these working documents exist.
 
-Record the reviewer, date, disposition, evidence reviewed, accepted limitations, and authorization boundary when formal review occurs.
+The independent review dated 2027-01-02 is recorded in Section 4.4, including its disposition, reported evidence scope, limitations, and authorization boundary. That review accepted the research direction and draft screen contracts, but did not close P08.1.
 
-Until then, P08.1 remains an authorized working research and product-ownership checkpoint, with its outstanding validation and governance items explicitly open.
+P08.1 remains an authorized working research and product-ownership checkpoint. Outstanding validation, governance reconciliation, rendered visual review, and final documentation/evidence review remain open pending a separate formal phase-closure decision.
 
 ## Appendix A — Six-workspace screen-to-evidence traceability
 
@@ -390,15 +433,15 @@ Until then, P08.1 remains an authorized working research and product-ownership c
 
 ### Appendix A.2 — Phase and authorization interpretation
 
-- The six workspaces are accepted as a P08.1 product-direction concept, not as approved application routes or an implementation specification.
+- The six workspaces were selected as the preferred P08.1 research concept, not approved as application routes or an implementation specification.
 - This traceability appendix is research and review documentation within the authorized P08.1 boundary.
 - P08.1 does not authorize application-source changes, frontend implementation, backend or schema changes, CRM integration, production activation, live customer data, write-back, or external lead contact.
-- P08.2 remains NOT AUTHORIZED. P09 remains HELD pending independent P08.1 review and acceptance and separate authorization.
+- P08.2 is not a mandatory phase and is not authorized. The independent reviewer accepted the P08.1 research direction and draft screen contracts on 2027-01-02; formal P08.1 phase closure remains pending final documentation and evidence review. P09 remains HELD pending that closure and separate authorization.
 - Completion of this appendix does not close the outstanding rendered visual review, customer-validation, governance reconciliation, or independent phase-acceptance requirements. The evidence archive verification and product-owner walkthrough are recorded as completed, subject to their documented evidence limitations.
 
 ## 8. Consolidated P08.1 working disposition — 2027-01-02
 
-**Disposition: PREPARED FOR INDEPENDENT REVIEW — NOT FORMALLY ACCEPTED OR CLOSED.**
+**Disposition: INDEPENDENT RESEARCH-DIRECTION REVIEW RECORDED — P08.1 FORMAL PHASE CLOSURE PENDING.**
 
 ### Review scope
 
@@ -406,24 +449,24 @@ The product-owner working review consolidates the P08.1 research and evidence pa
 
 ### Recorded outcome
 
-- The product owner accepted the five high-level product-direction decisions recorded in Section 4.1 on 2027-01-02: CRM-independent APEX positioning; deterministic prioritization with human-governed ownership; the six-workspace concept; the professional light visual baseline; and the competitor-informed Adopt / Adapt / Reject recommendations.
+- On 2027-01-02, the product owner independently selected five high-level recommendations as the preferred research direction: CRM-independent APEX positioning; deterministic prioritization with human-governed ownership; the six-workspace concept; the professional light visual baseline; and competitor-informed Adopt / Adapt / Reject recommendations. The independent reviewer subsequently accepted this direction as research guidance, not as customer approval or an implementation specification (Section 4.4).
 - The research package, supporting evidence records, preferred prototype selection, source-level inspection, screenshot/OCR checksum reconciliation, and sanitized 173-file accepted-P08 archive verification are recorded as completed, subject to their stated evidence limitations.
 - The product-owner walkthrough is not customer validation, independent review, or formal phase acceptance. The recording duration and recording-file location have not been verified.
-- The preferred prototype remains a non-functional standalone concept. Its source-level inspection does not substitute for the outstanding rendered visual and responsive-presentation review.
+- The preferred prototype remains a non-functional standalone concept. Product-owner manual desktop review and a separate responsive-review copy's six-workspace navigation check are recorded in `prototype-handoff.md`; these do not constitute complete visual acceptance or reviewer-accessible rendered evidence.
 - The Product Bible's primary and secondary customer profiles remain hypotheses, not confirmed target segments or validated first-customer decisions.
 
 ### Outstanding conditions
 
-- Checklist item 353 remains open: complete the remaining rendered visual review of the preferred prototype and reconcile any material findings with the screen contracts.
+- Checklist item 353 remains open: make the preferred prototype's rendered desktop and narrower-viewport previews accessible to the reviewer, complete any remaining rendered visual review, and reconcile material findings with the screen contracts. The product owner's manual responsive-navigation check is recorded in `prototype-handoff.md` and does not close this item.
 - Customer validation remains open under CV-01–CV-15 and CV-17–CV-18. CV-16 is only partially reconciled; governing-source authority and the phase-closure workflow remain unverified.
-- The owner-approved governing Sets 01–04 revision, canonical decision source, decision rights, designated independent reviewer, and closure authority have not been verified. The original Discussion #13 page remains inaccessible.
+- The owner-approved governing Sets 01–04 revision, canonical decision source, and full governance decision-rights record remain unverified. The reviewer-specified repository returned no `HEAD` from `git ls-remote`; Discussion #13 returned HTTP 404; authenticated access could not be tested because `gh` is not installed. See Section 4.4. The reviewer identity and closure authority are recorded as supplied in the independent review message, not independently authenticated against GitHub.
 - The prototype's documented six-workspace coverage gaps remain research findings requiring validation; they are not implementation authorization.
-- No independent reviewer acceptance or formal P08.1 closure evidence is recorded.
+- Independent reviewer acceptance of the research direction and draft screen contracts is recorded in Section 4.4. Formal P08.1 phase closure is still pending final documentation and evidence review; no formal closure decision is recorded.
 
 ### Authorization boundary
 
-This disposition does not authorize application-source changes, implementation, P08.2, P09, CRM integrations, live customer data, CRM write-back, external lead contact, production activation, or any expansion beyond the supplied P08.1 research and non-functional prototype authorization. P08 remains at its accepted baseline. P08.2 remains NOT AUTHORIZED and P09 remains HELD.
+This disposition does not authorize application-source changes, implementation, P08.2, P09, CRM integrations, live customer data, CRM write-back, external lead contact, production activation, or any expansion beyond the supplied P08.1 research and non-functional prototype authorization. P08 remains at its accepted baseline. P08.2 is not mandatory and is not authorized. P09 remains HELD pending formal P08.1 closure and separate authorization.
 
 ### Review and closure status
 
-This is a product-owner working disposition recorded in the research register. It is not an independent reviewer's approval. The research package is prepared for independent review; P08.1 remains an authorized working checkpoint and is NOT formally accepted or closed. All outstanding validation, governance, rendered visual review, independent review, and formal phase-acceptance gates remain open.
+This is a product-owner working disposition updated to reflect the independent review dated 2027-01-02. The reviewer accepted substantial research progress and the product direction as research guidance, but explicitly left P08.1 formal closure pending final documentation and evidence review. P08.1 is therefore NOT formally closed. Outstanding validation, governance reconciliation, rendered visual review, final evidence handoff, and formal phase-closure requirements remain open.

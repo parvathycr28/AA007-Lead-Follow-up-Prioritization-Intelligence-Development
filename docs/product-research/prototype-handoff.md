@@ -44,7 +44,7 @@ The six workspaces are concept-level navigation and information groupings. Their
 
 The product owner expressed positive approval of the visual concept and requested continuation with the consistent light theme. This is design-direction feedback, not formal acceptance of every screen, workflow, metric, policy, or implementation requirement.
 
-The five high-level product-direction items were formally accepted by the product owner on 2027-01-02, as recorded in `product-direction.md`. The screen contracts and customer-validation queue remain drafts; detailed screen-level requirements, customer policies, and operating decisions remain open.
+On 2027-01-02, the product owner independently selected five high-level recommendations as the preferred P08.1 research direction. The independent reviewer subsequently accepted that direction as research guidance, not as customer approval or an implementation specification. The screen contracts and customer-validation queue remain drafts; detailed screen-level requirements, customer policies, and operating decisions remain open.
 
 ## Recovered standalone artifacts
 
@@ -57,13 +57,15 @@ Two standalone HTML artifacts were recovered from the ChatGPT Library and materi
 
 **Comparative review and disposition — 2027-01-02:** The product owner/user compared both recovered HTML artifacts and judged `APEX_P08_1_standalone_prototype.html` more coherent. Record this as the user's comparative visual judgment and preferred prototype direction. It is not independent reviewer acceptance or formal P08.1 phase closure.
 
-The selected artifact remains a standalone, non-functional prototype. Source-level inspection has verified its six-workspace navigation, synthetic/demo labeling, interaction limitations, responsive CSS breakpoints, and absence of external scripts, API calls, browser storage, or CRM connections. Screen-to-evidence traceability is recorded in Appendix A of evidence-and-phase-map.md. Rendered visual review and responsive presentation review remain outstanding; no complete visual acceptance is claimed. Neither artifact is established as a version-controlled repository file.
+**Manual rendered review — 2027-01-02:** The product owner reviewed the preferred original in a desktop browser, navigated its six workspaces, and reported no obvious visual defects. A narrower-viewport check at 390×844 exposed a navigation gap in the original: its desktop sidebar was hidden and no mobile replacement navigation was available. A separate review copy, `APEX_P08_1_standalone_prototype_responsive_review.html`, was therefore created in Downloads; the original preferred artifact was not edited. The review copy is 28,551 bytes, SHA-256 `5886e10a9d4c515af0dff482d60b10a3d9844eff025a69a6fad1857fec3e954a`. It adds a six-option mobile workspace selector while retaining the desktop sidebar. The product owner opened the review copy and confirmed the selector was visible at 390×844 and 700×844, and that all six selections updated workspace content and the breadcrumb. This is manual product-owner browser verification only; no automated viewport, browser-compatibility, or accessibility testing is claimed. The review copy is a separate local artifact, not a version-controlled repository file and not part of the application source repository.
+
+The selected original artifact remains a standalone, non-functional prototype. Source-level inspection has verified its six-workspace navigation, synthetic/demo labeling, interaction limitations, responsive CSS breakpoints, and absence of external scripts, API calls, browser storage, or CRM connections. The manual rendered checks above supplement, but do not replace, source inspection or constitute complete visual acceptance. Screen-to-evidence traceability is recorded in Appendix A of evidence-and-phase-map.md. Reviewer-accessible rendered previews and any remaining full visual review remain outstanding. Neither recovered original artifact nor the separate responsive-review copy is established as a version-controlled repository file.
 
 The artifacts have not been copied into the application source repository. Their recovery does not authorize application implementation or alter the accepted P08 source.
 
 ## Phase boundary
 
-This handoff does not authorize P08.2, application source changes, CRM integration, production activation, or P09. Any implementation requires separate authorization after P08.1 review and acceptance.
+P08.2 is not mandatory and is not authorized. This handoff does not authorize application source changes, CRM integration, production activation, or P09. Any implementation requires separate authorization after formal P08.1 closure.
 
 ## Source-level prototype inspection — 2027-01-02
 
@@ -103,14 +105,26 @@ This handoff does not authorize P08.2, application source changes, CRM integrati
 - Do not modify application source or treat this inspection as authorization for P08.2 or P09.
 
 **Remaining handoff checks:**
-- Rendered visual review and responsive presentation review remain outstanding.
-- Independent P08.1 review and formal phase acceptance remain outstanding. Governing-source and reviewer/closure authority verification is also open under CV-16.
+- Manual desktop review and the six-workspace responsive-navigation check are recorded above. Reviewer-accessible rendered previews and any remaining full visual review remain outstanding.
+- Independent review of the research direction and draft screen contracts is recorded in evidence-and-phase-map.md, Section 4.4. Formal P08.1 phase closure remains outstanding pending final documentation and evidence review. Governing-source and decision-rights verification remains open under CV-16.
 
 ## Product-owner six-workspace walkthrough — 2027-01-02
 
 **Status:** COMPLETED — product-owner walkthrough captured.
 
 **Recording:** `APEX_P08_1_Product_Owner_Six_Workspace_Walkthrough_2027-01-02.mp4`
+
+**Local artifact:** `C:\\Users\\ACER\\Pictures\\APEX_P08_1_Product_Owner_Six_Workspace_Walkthrough_2027-01-02.mp4`
+
+**Recording metadata and playback:**
+- File size: 544,188,168 bytes (approximately 519 MiB).
+- MP4 metadata duration: 493.467 seconds (00:08:13.47).
+- Product owner confirmed that the recording opens and plays on the local Windows computer.
+
+**Reviewer delivery:**
+- Google Drive link: https://drive.google.com/file/d/1ipf2t6vxhii0wp5iA-8ifZ64N_pfmuN7/view?usp=sharing
+- Product owner reports that an approved link-sharing setting is enabled.
+- Product owner tested the supplied Drive link while signed into a separate Gmail account; the video opened and played successfully. Reviewer-link access is therefore verified for that tested account. Anonymous access and access from every possible reviewer account have not been tested.
 
 **Artifact demonstrated:** `APEX_P08_1_standalone_prototype.html`
 
@@ -119,7 +133,6 @@ This handoff does not authorize P08.2, application source changes, CRM integrati
 - No navigation or visual issues were reported during the walkthrough.
 - The walkthrough used the standalone synthetic-data prototype.
 - The prototype's non-functional controls and absence of backend, persistence, and CRM connectivity remain applicable limitations.
-- Recording duration has not yet been verified.
 
 **Evidence classification and boundary:**
 - This is product-owner walkthrough evidence, not customer validation, independent reviewer acceptance, or formal P08.1 phase acceptance.
