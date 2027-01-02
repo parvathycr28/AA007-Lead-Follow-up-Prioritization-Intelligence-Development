@@ -1,0 +1,21 @@
+﻿APEX
+Lead Intelligence Platform
+SALES OPERATIONS I INTELLIGENCE
+Lead Follow-up Prioritization Intelligence
+Transparent, evidence-based lead prioritization through a coordinated agent workflow.
+P04 1 REPRESENTATIVE WORKSPACE
+My Follow-up Queue
+Review assigned eligible leads and record human actions.
+API bearer token
+Enter your representative token
+Token is held in component memory only and is not saved to browser storage.
+P05 MANAGER WORKSPACE
+Team Ownership & Escalations
+Monitor unassigned and overdue obligations, manage ownership, and review durable escalation alerts.
+Manager API bearer token
+Connect & load queue
+• Deterministic Engine
+AA007 • PHASE 3
+P04
+Refresh
+pos

@@ -1,0 +1,27 @@
+﻿Manual & CSV Lead Intake
+Stage incoming lead records, validate them, process accepted rows, and review records requiring attention.
+Authorized staff bearer token
+Paste your pre-provisioned API token
+The token is kept only in this component's memory and is not saved in
+browser storage.
+1. Manual lead entry
+Enter the stable source identity and the lead information. Required fields are validated by the backend during staging.
+Source
+manual
+Source revision
+Contact name
+Alex Morgan
+Stage
+Last contact at (ISO date/time)
+Pending follow-up
+Extemal record ID
+WEB-IOOI
+Lead ID
+LEAD-IOOI
+Contact email
+alex@example.com
+Declared need
+Optional
+Contact available
+Not supplied
+Follow-up due at (ISO date/time)

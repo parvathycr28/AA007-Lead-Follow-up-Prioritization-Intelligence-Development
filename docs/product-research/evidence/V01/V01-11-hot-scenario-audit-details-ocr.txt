@@ -1,0 +1,49 @@
+03 / AUDIT TRAIL
+
+Workflow Traceability
+
+Recorded execution details from the in-memory audit service.
+
+Workflow ID Audit Reference
+
+Oe: ‘AUD-E2EE23ABB3F9
+
+Lead ID Audit Timestamp
+
+LEAD-HOT-901 12/30/2026, 6:59:39 PM
+
+Recorded Agent Sequence Audit Storage
+
+‘ead_intake > recency > engagement > fit_sla > lead_priority In-memory - Process-Local
+Execution Trace & LLM Metadata
+
+C
+
+{
+
+"node": "build_context",
+"status": "completed"
+
+"node": "Lead_intake"
+"status": "completed"
+
+"node": "intake_router",
+"status": "selected",
+"route
+
+SEP,
+"condition": "INTAKE_VALID"
+
+3,
+
+{
+"node": "recency",
+"status": "completed"
+
+3,
+
+{
+"node": "engagement'
+"status": "completed"
+
+3,

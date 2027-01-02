@@ -96,7 +96,9 @@ P04-V01 — Representative Workspace and Action History.
 - P04: PASS WITH ACCEPTED LIMITATIONS.
 - P05: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-23).
 - P06: PASS WITH ACCEPTED LIMITATIONS — CLOSED after PR #12 evidence handoff; P06-G01–G04 remain recorded as accepted limitations.
-- P07: PASS WITH ACCEPTED LIMITATIONS at implementation review; bounded validation and final evidence archive committed locally; formal phase closure pending reviewer confirmation.
+- P07: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-28); P07-G01–G04 remain accepted limitations and provider restrictions.
+- P08: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-30); P08-G01–G04 and live-provider qualification restrictions remain open or partial as recorded below.
+- P08.1: Authorized for product research, UX baseline and independent product ownership; no application implementation authorized. P09 remains held pending P08.1 review and acceptance, followed by separate authorization.
 
 ## P05 — Manager Ownership and Escalations
 
@@ -365,7 +367,11 @@ Pilot/operator scope, qualifying response definition, working calendar, eligibil
 ### P08 phase boundary and validation status
 - Only one approved read-only CRM feed is in scope. CRM write-back, automatic external activities, lead contact and automatic follow-up scheduling remain excluded.
 - Final developer test execution on 2026-12-30: P08 CRM module, 49 passed in 19.96s; full backend regression suite, 243 passed in 57.80s. These are developer-executed results, not independent reviewer execution.
-- P08-V01 overall remains NOT_RUN pending complete candidate validation and reviewer disposition. This is not a claim of commissioned provider qualification or customer acceptance.
-- Provider qualification remains OPEN until a customer-approved provider and commissioned sandbox are available and tested.
-- Production CRM activation is not authorized. Manual/CSV intake remains independently usable.
+- P08-V01: The bounded synthetic validation scope was accepted with limitations by FDE Engineering Review on 2026-12-30. This acceptance does not establish live provider qualification or customer production readiness.
+- Reviewer disposition: PASS WITH ACCEPTED LIMITATIONS — CLOSED (FDE Engineering Review, 2026-12-30).
+- Reviewer verification boundary: the reviewer did not independently rerun the full test suite or migrations, independently recalculate the archive raw-byte checksum, or perform exhaustive authorization and set-comparison verification. Developer-executed results above must not be represented as independent reviewer execution.
+- Provider qualification remains OPEN until a customer-approved provider and commissioned sandbox are available and qualified.
+- Production CRM activation is NOT AUTHORIZED. Manual/CSV intake remains independently usable.
+- P08-G01–G04 retain their OPEN/PARTIAL dispositions. Closure does not resolve these qualifications or limitations.
 - P07-G01–G04 and their accepted limitations/restrictions remain unchanged; P08 does not reopen P07 or authorize live Gemini use.
+- P08.1 is authorized for product research, UX baseline and independent product ownership only. Application implementation, P08.2 UI implementation and P09 progression are not authorized by this closure.

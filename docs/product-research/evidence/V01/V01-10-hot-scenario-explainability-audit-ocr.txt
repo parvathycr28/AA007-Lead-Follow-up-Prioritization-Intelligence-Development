@@ -1,0 +1,38 @@
+Explainability & Audit Advanced technical details - Reviewer view
+
+01 / SHARED CONTEXT
+Run-Scoped Shared Workflow Context
+
+A shared context created for this workflow run and updated as agents execute.
+
+Workflow ID
+
+c0e20d55-a856-4c83-90e0-c3349ab8a98a
+
+Normalized Lead Snapshot Recency Score
+Available 30
+Fit Score ‘Agent Outputs
+30 5 recorded
+Execution Summary
+
+01 Lead record and engagement events initialized
+
+02 Lead Intake outcome: valid
+
+03 5 agent output(s) recorded in shared context
+
+04 Final recommendation: FOLLOW_UP_NOW
+
+05 Audit reference: AUD-E2EE23ABB8F9.
+
+This context belongs to one workflow execution. It is not permanent or long-term memory.
+
+Started At
+
+12/30/2026, 6:59:39 PM
+
+Engagement Score
+
+35
+
+RUN-SCOPED

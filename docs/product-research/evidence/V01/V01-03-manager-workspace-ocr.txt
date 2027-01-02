@@ -1,0 +1,20 @@
+﻿API bearer token
+Enter your representative token
+Token is held in component memory only and is not saved to browser storage.
+P05 MANAGER WORKSPACE
+Team Ownership & Escalations
+To exit full screen, press and hold
+Esc
+Connect & load queue
+Connect & load workspace
+Refresh
+pos
+Refresh
+Monitor unassigned and overdue obligations, manage ownership, and review durable escalation alerts.
+Manager API bearer token
+Enter your manager token
+Token is held in component memory only and is not saved to browser storage.
+Manual & CSV Lead Intake
+Stage incoming lead records, validate them, process accepted rows, and review records requiring attention.
+Authorized staff bearer token
+Paste your pre-provisioned API token

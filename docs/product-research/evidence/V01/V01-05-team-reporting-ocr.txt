@@ -1,0 +1,35 @@
+﻿Manager workspace connected. Team queues refreshed.
+P06 AX-08
+Team reporting & evidence
+SLA outcomes use the selected cutoff. Backlog and callback figures are current-state snapshots.
+SLA evaluation cutoff
+30-12-2026 17:34
+Select a cutoff and run the report to load scoped team evidence.
+Unassigned
+1
+Unassigned obligations
+LEAD-HOT-OOI
+initial • pending
+Due: 11/30/2026, PM
+Version: 1
+Select representative
+Overdue
+2
+Reassign
+Run team report
+Team representatives
+2
+Overdue obligations
+LEAD-HOT-OOI
+initial • pending
+Due: 11/30/2026, PM
+Owner. Unassigned
+Version: 1
+Select representative
+P04-Ul-DEMO-20261222143644
+callback • in_progress
+Due: 12/22/2026, AM
+Owner. p02-local-test-rep
+Export audited JSON
+Escalation alerts
+Reassign

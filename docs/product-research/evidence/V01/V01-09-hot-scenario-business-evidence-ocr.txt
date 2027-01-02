@@ -1,0 +1,55 @@
+BUSINESS INPUT
+Lead Record & Engagement
+
+The lead information used for this prioritization.
+
+Lead ID
+
+Last Contact
+12/28/2026, 6:59:39 PM
+
+Contact Available
+
+Engagement Events (2)
+
+inquiry
+
+meeting attended
+
+WORKFLOW RESULT
+Priority Recommendation
+
+Pending Follow-up
+
+Yes
+
+HOT-E1
+
+HOT-E2
+
+Recommended follow-up action based on the available lead evidence.
+
+RECOMMENDED ACTION
+
+Follow Up Now
+
+A committed follow-up is overdue.
+
+( This lead needs prompt attention. Review the available evidence and arrange the next follow-up.
+
+Created At
+12/25/2026, 6:59:39 PM
+
+Stage
+New
+
+Follow-up Due
+12/29/2026, 6:59:39 PM
+
+12/30/2026, 4:59:39 PM
+
+12/30/2026, 5:59:39 PM
+
+PRIORITY SCORE
+
+95 100
