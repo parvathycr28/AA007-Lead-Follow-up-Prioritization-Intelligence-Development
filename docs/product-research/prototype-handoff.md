@@ -122,9 +122,13 @@ P08.2 is not mandatory and is not authorized. This handoff does not authorize ap
 - Product owner confirmed that the recording opens and plays on the local Windows computer.
 
 **Reviewer delivery:**
-- Google Drive link: https://drive.google.com/file/d/1ipf2t6vxhii0wp5iA-8ifZ64N_pfmuN7/view?usp=sharing
-- Product owner reports that an approved link-sharing setting is enabled.
-- Product owner tested the supplied Drive link while signed into a separate Gmail account; the video opened and played successfully. Reviewer-link access is therefore verified for that tested account. Anonymous access and access from every possible reviewer account have not been tested.
+- Walkthrough recording: https://drive.google.com/file/d/1ipf2t6vxhii0wp5iA-8ifZ64N_pfmuN7/view?usp=sharing
+- Complete independent-review package folder: https://drive.google.com/drive/folders/1GuNoh6V3SKnYr_MKWArS9nk9d9Tjc2ic?usp=sharing
+- The complete package contains the four research documents, accepted P08 source archive and integrity files, three standalone prototype artifacts, walkthrough recording, README, and SHA-256 checksum manifest.
+- Product owner reports that the package folder is shared with the intended reviewer.
+- Product owner confirmed that the package folder link was tested from a separate Google account and that the reviewer could see and open the files. Folder access is verified for that tested account; anonymous access and access from every possible reviewer account are not claimed.
+- Product owner separately tested the walkthrough recording link from a separate Gmail account; the video opened and played successfully.
+- G06 reviewer-link access verification is complete for the tested account. This delivery evidence does not constitute independent reviewer acceptance or formal P08.1 phase closure.
 
 **Artifact demonstrated:** `APEX_P08_1_standalone_prototype.html`
 
